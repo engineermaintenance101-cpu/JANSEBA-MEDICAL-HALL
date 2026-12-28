@@ -73,7 +73,8 @@ export async function apiRequest<T = unknown>(
       res.status === 401 &&
       onUnauthorizedHandler &&
       !url.startsWith('/api/auth/login') &&
-      !url.startsWith('/api/auth/setup')
+      !url.startsWith('/api/auth/setup') &&
+      !url.startsWith('/api/auth/signup')
     ) {
       authToken = null;
       onUnauthorizedHandler(errMsg);

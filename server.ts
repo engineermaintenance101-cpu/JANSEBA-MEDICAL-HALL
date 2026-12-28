@@ -789,6 +789,105 @@ app.post('/api/auth/setup', async (req, res) => {
   }
 });
 
+const signupAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function checkSignupRateLimit(ip: string): boolean {
+  const now = Date.now();
+  const windowMs = 15 * 60 * 1000;
+  const maxAttempts = 10;
+  const entry = signupAttempts.get(ip);
+  if (!entry || now > entry.resetAt) {
+    signupAttempts.set(ip, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  if (entry.count >= maxAttempts) {
+    return false;
+  }
+  entry.count += 1;
+  return true;
+}
+
+app.post('/api/auth/signup', async (req, res) => {
+  try {
+    const clientIp = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown')
+      .split(',')[0]
+      .trim();
+    if (!checkSignupRateLimit(clientIp)) {
+      res.status(429).json({ error: 'অনেকবার চেষ্টা করা হয়েছে। কিছুক্ষণ পর আবার চেষ্টা করুন।' });
+      return;
+    }
+
+    await runTransaction(async () => {
+      const name = cleanStr(req.body?.name, 120);
+      const email = cleanStr(req.body?.email, 160).toLowerCase();
+      const password = String(req.body?.password || '');
+      const qualification = cleanStr(req.body?.qualification, 160) || 'Diploma in Medical Faculty';
+      const regNo = cleanStr(req.body?.regNo, 80);
+
+      if (!name) {
+        res.status(400).json({ error: 'অনুগ্রহ করে আপনার পূর্ণ নাম লিখুন।' });
+        return;
+      }
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        res.status(400).json({ error: 'সঠিক ইমেইল ঠিকানা প্রদান করুন।' });
+        return;
+      }
+      if (password.length < 6 || password.length > 128) {
+        res.status(400).json({ error: 'পাসওয়ার্ড ৬ থেকে ১২৮ অক্ষরের মধ্যে হতে হবে।' });
+        return;
+      }
+      if (db.users.some((u) => u.email.toLowerCase() === email)) {
+        res.status(409).json({ error: 'এই ইমেইল দিয়ে ইতিমধ্যে একটি অ্যাকাউন্ট রয়েছে। অনুগ্রহ করে লগইন করুন।' });
+        return;
+      }
+
+      const now = new Date().toISOString();
+      const { hash, salt } = hashPassword(password);
+      // Security: Never accept role from client input; only the very first account is admin.
+      const assignedRole: UserRole = db.users.length === 0 ? 'admin' : 'staff';
+      const newUser: DbUser = {
+        id: newId('usr'),
+        name,
+        email,
+        role: assignedRole,
+        qualification,
+        regNo,
+        active: true,
+        passwordHash: hash,
+        passwordSalt: salt,
+        createdAt: now,
+        updatedAt: now,
+        lastLoginAt: now,
+      };
+      db.users.push(newUser);
+      if (assignedRole === 'admin' && !db.chamber_settings.providerName) {
+        db.chamber_settings.providerName = name;
+        db.chamber_settings.qualification = qualification;
+        db.chamber_settings.regNo = regNo;
+        db.chamber_settings.updatedAt = now;
+      }
+      addAuditLog(
+        newUser,
+        'CREATE',
+        'users',
+        newUser.id,
+        `নতুন অ্যাকাউন্ট সাইন আপ (${assignedRole}): ${newUser.email}`
+      );
+      await persistDb();
+
+      const token = crypto.randomBytes(32).toString('hex');
+      sessions.set(token, { token, userId: newUser.id, lastActiveAt: Date.now(), createdAt: Date.now() });
+      res.status(201).json({
+        token,
+        user: sanitizeUser(newUser),
+        settings: db.chamber_settings,
+      });
+    });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message || 'সাইন আপ সম্পন্ন করা যায়নি।' });
+  }
+});
+
 app.post('/api/auth/login', async (req, res) => {
   try {
     const email = cleanStr(req.body?.email, 160).toLowerCase();

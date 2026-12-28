@@ -12392,7 +12392,7 @@ async function apiRequest(url, options = {}) {
 	}
 	if (!res.ok) {
 		const errMsg = typeof json.error === "string" ? json.error : "অনুরোধ সম্পন্ন করা যায়নি।";
-		if (res.status === 401 && onUnauthorizedHandler && !url.startsWith("/api/auth/login") && !url.startsWith("/api/auth/setup")) {
+		if (res.status === 401 && onUnauthorizedHandler && !url.startsWith("/api/auth/login") && !url.startsWith("/api/auth/setup") && !url.startsWith("/api/auth/signup")) {
 			authToken = null;
 			onUnauthorizedHandler(errMsg);
 		}
@@ -12957,11 +12957,11 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 };
 var __vitePreloadThunk = (factory, deps, importerUrl) => __vitePreload(factory, deps, importerUrl).then((thunk) => thunk?.());
 // node_modules/@capacitor/app/dist/esm/index.js
-var App$1 = registerPlugin("App", { web: () => __vitePreloadThunk(() => import("./web-BijCUdfX.js").then((m) => () => new m.AppWeb()), []) });
+var App$1 = registerPlugin("App", { web: () => __vitePreloadThunk(() => import("./web-D6A159JB.js").then((m) => () => new m.AppWeb()), []) });
 // node_modules/@capacitor/network/dist/esm/index.js
-var Network = registerPlugin("Network", { web: () => __vitePreloadThunk(() => import("./web-BX10VUdH.js").then((m) => () => new m.NetworkWeb()), []) });
+var Network = registerPlugin("Network", { web: () => __vitePreloadThunk(() => import("./web-ac3fe52g.js").then((m) => () => new m.NetworkWeb()), []) });
 // node_modules/@capacitor/splash-screen/dist/esm/index.js
-var SplashScreen = registerPlugin("SplashScreen", { web: () => __vitePreloadThunk(() => import("./web-DU98outn.js").then((m) => () => new m.SplashScreenWeb()), []) });
+var SplashScreen = registerPlugin("SplashScreen", { web: () => __vitePreloadThunk(() => import("./web-BbWw_WKJ.js").then((m) => () => new m.SplashScreenWeb()), []) });
 // node_modules/@capacitor/status-bar/dist/esm/definitions.js
 var Style;
 (function(Style) {
@@ -13586,6 +13586,7 @@ function ImageLightboxModal({ src, title, onClose }) {
 var DEFAULT_LOGO$4 = "/src/assets/images/janseba_medical_logo_1798462142387.jpg";
 var LOGIN_BANNER = "/src/assets/images/clinic_login_banner_1798462144879.jpg";
 function AuthScreen({ needsSetup, chamberNameBn, chamberNameEn, sessionMessage, onAuthenticated }) {
+	const [mode, setMode] = import_react.useState("login");
 	const [name, setName] = import_react.useState("");
 	const [email, setEmail] = import_react.useState("");
 	const [password, setPassword] = import_react.useState("");
@@ -13594,10 +13595,19 @@ function AuthScreen({ needsSetup, chamberNameBn, chamberNameEn, sessionMessage, 
 	const [regNo, setRegNo] = import_react.useState("");
 	const [error, setError] = import_react.useState("");
 	const [loading, setLoading] = import_react.useState(false);
+	const isRegistration = needsSetup || mode === "signup";
+	const switchMode = (nextMode) => {
+		setMode(nextMode);
+		setError("");
+	};
 	const handleSubmit = async (e) => {
 		e.preventDefault();
 		setError("");
-		if (needsSetup) {
+		if (isRegistration) {
+			if (!name.trim()) {
+				setError("অনুগ্রহ করে আপনার পূর্ণ নাম লিখুন।");
+				return;
+			}
 			if (password.length < 6) {
 				setError("পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।");
 				return;
@@ -13609,9 +13619,9 @@ function AuthScreen({ needsSetup, chamberNameBn, chamberNameEn, sessionMessage, 
 		}
 		setLoading(true);
 		try {
-			const res = await apiRequest(needsSetup ? "/api/auth/setup" : "/api/auth/login", {
+			const res = await apiRequest(needsSetup ? "/api/auth/setup" : mode === "signup" ? "/api/auth/signup" : "/api/auth/login", {
 				method: "POST",
-				body: JSON.stringify(needsSetup ? {
+				body: JSON.stringify(isRegistration ? {
 					name,
 					email,
 					password,
@@ -13625,7 +13635,7 @@ function AuthScreen({ needsSetup, chamberNameBn, chamberNameEn, sessionMessage, 
 			setAuthToken(res.token);
 			onAuthenticated(res.user, res.settings);
 		} catch (err) {
-			setError(err.message || "সাইন-ইন সম্পন্ন করা যায়নি।");
+			setError(err.message || (isRegistration ? "অ্যাকাউন্ট তৈরি করা যায়নি।" : "সাইন-ইন সম্পন্ন করা যায়নি।"));
 		} finally {
 			setLoading(false);
 		}
@@ -13698,14 +13708,28 @@ function AuthScreen({ needsSetup, chamberNameBn, chamberNameEn, sessionMessage, 
 				}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 					className: "bg-white border border-slate-200 rounded-xl p-6 sm:p-8 shadow-sm",
 					children: [
+						!needsSetup && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+							className: "grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-lg mb-6",
+							children: [/* @__PURE__ */ import_jsx_runtime.jsx("button", {
+								type: "button",
+								onClick: () => switchMode("login"),
+								className: `py-2 px-3 text-sm font-semibold rounded-md transition-colors cursor-pointer ${mode === "login" ? "bg-white text-emerald-700 shadow-sm" : "text-slate-600 hover:text-slate-900"}`,
+								children: "লগইন"
+							}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
+								type: "button",
+								onClick: () => switchMode("signup"),
+								className: `py-2 px-3 text-sm font-semibold rounded-md transition-colors cursor-pointer ${mode === "signup" ? "bg-white text-emerald-700 shadow-sm" : "text-slate-600 hover:text-slate-900"}`,
+								children: "নতুন সাইন আপ"
+							})]
+						}),
 						/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 							className: "mb-6",
 							children: [/* @__PURE__ */ import_jsx_runtime.jsx("h2", {
 								className: "text-2xl font-bold text-slate-900",
-								children: needsSetup ? "প্রাথমিক অ্যাডমিন অ্যাকাউন্ট তৈরি" : "সিস্টেমে লগইন করুন"
+								children: needsSetup ? "প্রাথমিক অ্যাডমিন অ্যাকাউন্ট তৈরি" : mode === "signup" ? "নতুন অ্যাকাউন্ট তৈরি করুন" : "সিস্টেমে লগইন করুন"
 							}), /* @__PURE__ */ import_jsx_runtime.jsx("p", {
 								className: "text-sm text-slate-500 mt-1",
-								children: needsSetup ? "প্রথমবার ব্যবহারের জন্য অ্যাডমিনিস্ট্রেটরের তথ্য ও নিরাপদ পাসওয়ার্ড সেট করুন।" : "রোগীর তথ্য ও ফার্মেসি পরিচালনা করতে আপনার ইমেইল ও পাসওয়ার্ড দিন।"
+								children: needsSetup ? "প্রথমবার ব্যবহারের জন্য অ্যাডমিনিস্ট্রেটরের তথ্য ও নিরাপদ পাসওয়ার্ড সেট করুন।" : mode === "signup" ? "নতুন অ্যাকাউন্ট তৈরি করে সিস্টেমে প্রবেশ করুন। নতুন অ্যাকাউন্ট সাধারণত স্টাফ (Staff) সুবিধা নিয়ে তৈরি হবে।" : "রোগীর তথ্য ও ফার্মেসি পরিচালনা করতে আপনার ইমেইল ও পাসওয়ার্ড দিন।"
 							})]
 						}),
 						sessionMessage && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
@@ -13720,8 +13744,8 @@ function AuthScreen({ needsSetup, chamberNameBn, chamberNameEn, sessionMessage, 
 							onSubmit: handleSubmit,
 							className: "space-y-4",
 							children: [
-								needsSetup && /* @__PURE__ */ import_jsx_runtime.jsx(Field, {
-									label: "অ্যাডমিন / চিকিৎসকের পূর্ণ নাম",
+								isRegistration && /* @__PURE__ */ import_jsx_runtime.jsx(Field, {
+									label: needsSetup ? "অ্যাডমিন / চিকিৎসকের পূর্ণ নাম" : "পূর্ণ নাম",
 									required: true,
 									children: /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 										className: "relative",
@@ -13745,7 +13769,7 @@ function AuthScreen({ needsSetup, chamberNameBn, chamberNameEn, sessionMessage, 
 											required: true,
 											value: email,
 											onChange: (e) => setEmail(e.target.value),
-											placeholder: "admin@janseba.com",
+											placeholder: "example@janseba.com",
 											className: `${inputCls} pl-10`
 										})]
 									})
@@ -13758,7 +13782,7 @@ function AuthScreen({ needsSetup, chamberNameBn, chamberNameEn, sessionMessage, 
 										children: [/* @__PURE__ */ import_jsx_runtime.jsx(Lock, { className: "w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" }), /* @__PURE__ */ import_jsx_runtime.jsx("input", {
 											type: "password",
 											required: true,
-											minLength: needsSetup ? 6 : 1,
+											minLength: isRegistration ? 6 : 1,
 											value: password,
 											onChange: (e) => setPassword(e.target.value),
 											placeholder: "••••••••",
@@ -13766,7 +13790,7 @@ function AuthScreen({ needsSetup, chamberNameBn, chamberNameEn, sessionMessage, 
 										})]
 									})
 								}),
-								needsSetup && /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ import_jsx_runtime.jsx(Field, {
+								isRegistration && /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ import_jsx_runtime.jsx(Field, {
 									label: "পাসওয়ার্ড নিশ্চিত করুন",
 									required: true,
 									children: /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
@@ -13812,20 +13836,31 @@ function AuthScreen({ needsSetup, chamberNameBn, chamberNameEn, sessionMessage, 
 									type: "submit",
 									disabled: loading,
 									className: `${btnPrimaryCls} w-full mt-2`,
-									children: loading ? "অপেক্ষা করুন..." : needsSetup ? "অ্যাডমিন অ্যাকাউন্ট তৈরি ও প্রবেশ করুন" : "লগইন করুন"
+									children: loading ? "অপেক্ষা করুন..." : needsSetup ? "অ্যাডমিন অ্যাকাউন্ট তৈরি ও প্রবেশ করুন" : mode === "signup" ? "নতুন অ্যাকাউন্ট তৈরি করুন" : "লগইন করুন"
 								})
 							]
 						}),
-						/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-							className: "mt-6 pt-5 border-t border-slate-100 text-xs text-slate-500 leading-relaxed",
-							children: [/* @__PURE__ */ import_jsx_runtime.jsx("p", {
-								className: "font-medium text-slate-700 mb-1",
-								children: "ডাটাবেস সংরক্ষণ তথ্য:"
-							}), /* @__PURE__ */ import_jsx_runtime.jsxs("p", { children: [
-								"Firebase সেটআপ বাদ দেওয়া হয়েছে, তাই সকল তথ্য ব্রাউজারের বদলে সার্ভারের সুরক্ষিত লোকাল ডাটাবেসে সংরক্ষিত থাকে। নিয়মিত ",
-								/* @__PURE__ */ import_jsx_runtime.jsx("strong", { children: "ব্যাকআপ ও রিস্টোর" }),
-								" মেনু থেকে JSON ব্যাকআপ ডাউনলোড করে রাখুন।"
-							] })]
+						!needsSetup && /* @__PURE__ */ import_jsx_runtime.jsx("div", {
+							className: "mt-5 text-center text-sm text-slate-600",
+							children: mode === "login" ? /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [
+								"নতুন ব্যবহারকারী?",
+								" ",
+								/* @__PURE__ */ import_jsx_runtime.jsx("button", {
+									type: "button",
+									onClick: () => switchMode("signup"),
+									className: "font-semibold text-emerald-700 hover:text-emerald-800 hover:underline cursor-pointer",
+									children: "নতুন অ্যাকাউন্ট সাইন আপ করুন"
+								})
+							] }) : /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [
+								"ইতিমধ্যে অ্যাকাউন্ট আছে?",
+								" ",
+								/* @__PURE__ */ import_jsx_runtime.jsx("button", {
+									type: "button",
+									onClick: () => switchMode("login"),
+									className: "font-semibold text-emerald-700 hover:text-emerald-800 hover:underline cursor-pointer",
+									children: "লগইন করুন"
+								})
+							] })
 						})
 					]
 				})]

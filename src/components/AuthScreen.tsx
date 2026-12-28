@@ -22,6 +22,7 @@ export default function AuthScreen({
   sessionMessage,
   onAuthenticated,
 }: AuthScreenProps) {
+  const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -31,10 +32,21 @@ export default function AuthScreen({
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
+  const isRegistration = needsSetup || mode === 'signup';
+
+  const switchMode = (nextMode: 'login' | 'signup') => {
+    setMode(nextMode);
+    setError('');
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    if (needsSetup) {
+    if (isRegistration) {
+      if (!name.trim()) {
+        setError('অনুগ্রহ করে আপনার পূর্ণ নাম লিখুন।');
+        return;
+      }
       if (password.length < 6) {
         setError('পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।');
         return;
@@ -46,8 +58,12 @@ export default function AuthScreen({
     }
     setLoading(true);
     try {
-      const endpoint = needsSetup ? '/api/auth/setup' : '/api/auth/login';
-      const payload = needsSetup
+      const endpoint = needsSetup
+        ? '/api/auth/setup'
+        : mode === 'signup'
+        ? '/api/auth/signup'
+        : '/api/auth/login';
+      const payload = isRegistration
         ? { name, email, password, qualification, regNo }
         : { email, password };
       const res = await apiRequest<{
@@ -61,7 +77,10 @@ export default function AuthScreen({
       setAuthToken(res.token);
       onAuthenticated(res.user, res.settings);
     } catch (err) {
-      setError((err as Error).message || 'সাইন-ইন সম্পন্ন করা যায়নি।');
+      setError(
+        (err as Error).message ||
+          (isRegistration ? 'অ্যাকাউন্ট তৈরি করা যায়নি।' : 'সাইন-ইন সম্পন্ন করা যায়নি।')
+      );
     } finally {
       setLoading(false);
     }
@@ -124,13 +143,46 @@ export default function AuthScreen({
           </div>
 
           <div className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8 shadow-sm">
+            {!needsSetup && (
+              <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-lg mb-6">
+                <button
+                  type="button"
+                  onClick={() => switchMode('login')}
+                  className={`py-2 px-3 text-sm font-semibold rounded-md transition-colors cursor-pointer ${
+                    mode === 'login'
+                      ? 'bg-white text-emerald-700 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  লগইন
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchMode('signup')}
+                  className={`py-2 px-3 text-sm font-semibold rounded-md transition-colors cursor-pointer ${
+                    mode === 'signup'
+                      ? 'bg-white text-emerald-700 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  নতুন সাইন আপ
+                </button>
+              </div>
+            )}
+
             <div className="mb-6">
               <h2 className="text-2xl font-bold text-slate-900">
-                {needsSetup ? 'প্রাথমিক অ্যাডমিন অ্যাকাউন্ট তৈরি' : 'সিস্টেমে লগইন করুন'}
+                {needsSetup
+                  ? 'প্রাথমিক অ্যাডমিন অ্যাকাউন্ট তৈরি'
+                  : mode === 'signup'
+                  ? 'নতুন অ্যাকাউন্ট তৈরি করুন'
+                  : 'সিস্টেমে লগইন করুন'}
               </h2>
               <p className="text-sm text-slate-500 mt-1">
                 {needsSetup
                   ? 'প্রথমবার ব্যবহারের জন্য অ্যাডমিনিস্ট্রেটরের তথ্য ও নিরাপদ পাসওয়ার্ড সেট করুন।'
+                  : mode === 'signup'
+                  ? 'নতুন অ্যাকাউন্ট তৈরি করে সিস্টেমে প্রবেশ করুন। নতুন অ্যাকাউন্ট সাধারণত স্টাফ (Staff) সুবিধা নিয়ে তৈরি হবে।'
                   : 'রোগীর তথ্য ও ফার্মেসি পরিচালনা করতে আপনার ইমেইল ও পাসওয়ার্ড দিন।'}
               </p>
             </div>
@@ -150,8 +202,8 @@ export default function AuthScreen({
             )}
 
             <form onSubmit={handleSubmit} className="space-y-4">
-              {needsSetup && (
-                <Field label="অ্যাডমিন / চিকিৎসকের পূর্ণ নাম" required>
+              {isRegistration && (
+                <Field label={needsSetup ? 'অ্যাডমিন / চিকিৎসকের পূর্ণ নাম' : 'পূর্ণ নাম'} required>
                   <div className="relative">
                     <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
                     <input
@@ -174,7 +226,7 @@ export default function AuthScreen({
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="admin@janseba.com"
+                    placeholder="example@janseba.com"
                     className={`${inputCls} pl-10`}
                   />
                 </div>
@@ -186,7 +238,7 @@ export default function AuthScreen({
                   <input
                     type="password"
                     required
-                    minLength={needsSetup ? 6 : 1}
+                    minLength={isRegistration ? 6 : 1}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="••••••••"
@@ -195,7 +247,7 @@ export default function AuthScreen({
                 </div>
               </Field>
 
-              {needsSetup && (
+              {isRegistration && (
                 <>
                   <Field label="পাসওয়ার্ড নিশ্চিত করুন" required>
                     <div className="relative">
@@ -245,16 +297,39 @@ export default function AuthScreen({
                   ? 'অপেক্ষা করুন...'
                   : needsSetup
                   ? 'অ্যাডমিন অ্যাকাউন্ট তৈরি ও প্রবেশ করুন'
+                  : mode === 'signup'
+                  ? 'নতুন অ্যাকাউন্ট তৈরি করুন'
                   : 'লগইন করুন'}
               </button>
             </form>
 
-            <div className="mt-6 pt-5 border-t border-slate-100 text-xs text-slate-500 leading-relaxed">
-              <p className="font-medium text-slate-700 mb-1">ডাটাবেস সংরক্ষণ তথ্য:</p>
-              <p>
-                Firebase সেটআপ বাদ দেওয়া হয়েছে, তাই সকল তথ্য ব্রাউজারের বদলে সার্ভারের সুরক্ষিত লোকাল ডাটাবেসে সংরক্ষিত থাকে। নিয়মিত <strong>ব্যাকআপ ও রিস্টোর</strong> মেনু থেকে JSON ব্যাকআপ ডাউনলোড করে রাখুন।
-              </p>
-            </div>
+            {!needsSetup && (
+              <div className="mt-5 text-center text-sm text-slate-600">
+                {mode === 'login' ? (
+                  <>
+                    নতুন ব্যবহারকারী?{' '}
+                    <button
+                      type="button"
+                      onClick={() => switchMode('signup')}
+                      className="font-semibold text-emerald-700 hover:text-emerald-800 hover:underline cursor-pointer"
+                    >
+                      নতুন অ্যাকাউন্ট সাইন আপ করুন
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    ইতিমধ্যে অ্যাকাউন্ট আছে?{' '}
+                    <button
+                      type="button"
+                      onClick={() => switchMode('login')}
+                      className="font-semibold text-emerald-700 hover:text-emerald-800 hover:underline cursor-pointer"
+                    >
+                      লগইন করুন
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>
