@@ -12385,10 +12385,13 @@ async function apiRequest(url, options = {}) {
 	}
 	const text = await res.text();
 	let json = {};
-	try {
-		json = text ? JSON.parse(text) : {};
+	let isJson = false;
+	if (text) try {
+		json = JSON.parse(text);
+		isJson = true;
 	} catch {
-		json = { error: "সার্ভার থেকে অপ্রত্যাশিত উত্তর পাওয়া গেছে।" };
+		json = {};
+		isJson = false;
 	}
 	if (!res.ok) {
 		const errMsg = typeof json.error === "string" ? json.error : "অনুরোধ সম্পন্ন করা যায়নি।";
@@ -12398,6 +12401,7 @@ async function apiRequest(url, options = {}) {
 		}
 		throw new ApiError(errMsg, res.status, json);
 	}
+	if (!isJson) throw new ApiError(/^\s*</.test(text) ? "সার্ভারের ঠিকানা (VITE_API_BASE_URL) সঠিকভাবে সেট করা নেই। অনুগ্রহ করে লাইভ সার্ভার URL দিয়ে পুনরায় APK তৈরি করুন।" : "সার্ভার থেকে অপ্রত্যাশিত উত্তর পাওয়া গেছে।", 0);
 	return json;
 }
 // node_modules/@capacitor/core/dist/index.js
@@ -12957,11 +12961,11 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 };
 var __vitePreloadThunk = (factory, deps, importerUrl) => __vitePreload(factory, deps, importerUrl).then((thunk) => thunk?.());
 // node_modules/@capacitor/app/dist/esm/index.js
-var App$1 = registerPlugin("App", { web: () => __vitePreloadThunk(() => import("./web-D6A159JB.js").then((m) => () => new m.AppWeb()), []) });
+var App$1 = registerPlugin("App", { web: () => __vitePreloadThunk(() => import("./web-CYz4kVGF.js").then((m) => () => new m.AppWeb()), []) });
 // node_modules/@capacitor/network/dist/esm/index.js
-var Network = registerPlugin("Network", { web: () => __vitePreloadThunk(() => import("./web-ac3fe52g.js").then((m) => () => new m.NetworkWeb()), []) });
+var Network = registerPlugin("Network", { web: () => __vitePreloadThunk(() => import("./web-DZV3NTOs.js").then((m) => () => new m.NetworkWeb()), []) });
 // node_modules/@capacitor/splash-screen/dist/esm/index.js
-var SplashScreen = registerPlugin("SplashScreen", { web: () => __vitePreloadThunk(() => import("./web-BbWw_WKJ.js").then((m) => () => new m.SplashScreenWeb()), []) });
+var SplashScreen = registerPlugin("SplashScreen", { web: () => __vitePreloadThunk(() => import("./web-D1nyHPh4.js").then((m) => () => new m.SplashScreenWeb()), []) });
 // node_modules/@capacitor/status-bar/dist/esm/definitions.js
 var Style;
 (function(Style) {
@@ -13632,6 +13636,7 @@ function AuthScreen({ needsSetup, chamberNameBn, chamberNameEn, sessionMessage, 
 					password
 				})
 			});
+			if (!res?.token || !res?.user || !res?.settings) throw new Error("সার্ভার থেকে সঠিক ব্যবহারকারীর তথ্য পাওয়া যায়নি। সার্ভার সংযোগ যাচাই করুন।");
 			setAuthToken(res.token);
 			onAuthenticated(res.user, res.settings);
 		} catch (err) {
@@ -69073,13 +69078,13 @@ function App() {
 		(async () => {
 			try {
 				const status = await apiRequest("/api/auth/status");
-				setNeedsSetup(status.needsSetup);
-				setChamberMeta({
-					nameBn: status.chamberNameBn,
-					nameEn: status.chamberNameEn
-				});
-			} catch {
-				notify("error", "সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি।");
+				setNeedsSetup(Boolean(status.needsSetup));
+				setChamberMeta((prev) => ({
+					nameBn: typeof status.chamberNameBn === "string" && status.chamberNameBn ? status.chamberNameBn : prev.nameBn,
+					nameEn: typeof status.chamberNameEn === "string" && status.chamberNameEn ? status.chamberNameEn : prev.nameEn
+				}));
+			} catch (err) {
+				notify("error", err.message || "সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি।");
 			} finally {
 				setBooting(false);
 			}

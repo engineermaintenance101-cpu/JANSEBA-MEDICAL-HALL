@@ -74,6 +74,9 @@ export default function AuthScreen({
         method: 'POST',
         body: JSON.stringify(payload),
       });
+      if (!res?.token || !res?.user || !res?.settings) {
+        throw new Error('সার্ভার থেকে সঠিক ব্যবহারকারীর তথ্য পাওয়া যায়নি। সার্ভার সংযোগ যাচাই করুন।');
+      }
       setAuthToken(res.token);
       onAuthenticated(res.user, res.settings);
     } catch (err) {

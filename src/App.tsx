@@ -172,13 +172,19 @@ export default function App() {
           chamberNameBn: string;
           chamberNameEn: string;
         }>('/api/auth/status');
-        setNeedsSetup(status.needsSetup);
-        setChamberMeta({
-          nameBn: status.chamberNameBn,
-          nameEn: status.chamberNameEn,
-        });
-      } catch {
-        notify('error', 'সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি।');
+        setNeedsSetup(Boolean(status.needsSetup));
+        setChamberMeta((prev) => ({
+          nameBn:
+            typeof status.chamberNameBn === 'string' && status.chamberNameBn
+              ? status.chamberNameBn
+              : prev.nameBn,
+          nameEn:
+            typeof status.chamberNameEn === 'string' && status.chamberNameEn
+              ? status.chamberNameEn
+              : prev.nameEn,
+        }));
+      } catch (err) {
+        notify('error', (err as Error).message || 'সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি।');
       } finally {
         setBooting(false);
       }

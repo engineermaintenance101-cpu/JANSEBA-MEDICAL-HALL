@@ -61,14 +61,22 @@ export async function apiRequest<T = unknown>(
 
   const text = await res.text();
   let json: Record<string, unknown> = {};
-  try {
-    json = text ? (JSON.parse(text) as Record<string, unknown>) : {};
-  } catch {
-    json = { error: 'সার্ভার থেকে অপ্রত্যাশিত উত্তর পাওয়া গেছে।' };
+  let isJson = false;
+  if (text) {
+    try {
+      json = JSON.parse(text) as Record<string, unknown>;
+      isJson = true;
+    } catch {
+      json = {};
+      isJson = false;
+    }
   }
 
   if (!res.ok) {
-    const errMsg = typeof json.error === 'string' ? json.error : 'অনুরোধ সম্পন্ন করা যায়নি।';
+    const errMsg =
+      typeof json.error === 'string'
+        ? json.error
+        : 'অনুরোধ সম্পন্ন করা যায়নি।';
     if (
       res.status === 401 &&
       onUnauthorizedHandler &&
@@ -80,6 +88,16 @@ export async function apiRequest<T = unknown>(
       onUnauthorizedHandler(errMsg);
     }
     throw new ApiError(errMsg, res.status, json);
+  }
+
+  if (!isJson) {
+    const isHtml = /^\s*</.test(text);
+    throw new ApiError(
+      isHtml
+        ? 'সার্ভারের ঠিকানা (VITE_API_BASE_URL) সঠিকভাবে সেট করা নেই। অনুগ্রহ করে লাইভ সার্ভার URL দিয়ে পুনরায় APK তৈরি করুন।'
+        : 'সার্ভার থেকে অপ্রত্যাশিত উত্তর পাওয়া গেছে।',
+      0
+    );
   }
 
   return json as T;
