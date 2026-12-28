@@ -1,5 +1,12 @@
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+
 let authToken: string | null = null;
 let onUnauthorizedHandler: ((message: string) => void) | null = null;
+
+export function getApiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path;
+  return `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`;
+}
 
 export function setAuthToken(token: string | null): void {
   authToken = token;
@@ -27,6 +34,10 @@ export async function apiRequest<T = unknown>(
   url: string,
   options: RequestInit = {}
 ): Promise<T> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new ApiError('ইন্টারনেট সংযোগ নেই। অনুগ্রহ করে সংযোগ পরীক্ষা করে পুনরায় চেষ্টা করুন।', 0);
+  }
+
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((options.headers as Record<string, string>) || {}),
@@ -34,10 +45,19 @@ export async function apiRequest<T = unknown>(
   if (authToken) {
     headers['Authorization'] = `Bearer ${authToken}`;
   }
-  const res = await fetch(url, {
-    ...options,
-    headers,
-  });
+
+  let res: Response;
+  try {
+    res = await fetch(getApiUrl(url), {
+      ...options,
+      headers,
+    });
+  } catch {
+    throw new ApiError(
+      'সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি। ইন্টারনেট সংযোগ ও সার্ভার ঠিকানা যাচাই করুন।',
+      0
+    );
+  }
 
   const text = await res.text();
   let json: Record<string, unknown> = {};
@@ -49,7 +69,12 @@ export async function apiRequest<T = unknown>(
 
   if (!res.ok) {
     const errMsg = typeof json.error === 'string' ? json.error : 'অনুরোধ সম্পন্ন করা যায়নি।';
-    if (res.status === 401 && onUnauthorizedHandler && !url.startsWith('/api/auth/login') && !url.startsWith('/api/auth/setup')) {
+    if (
+      res.status === 401 &&
+      onUnauthorizedHandler &&
+      !url.startsWith('/api/auth/login') &&
+      !url.startsWith('/api/auth/setup')
+    ) {
       authToken = null;
       onUnauthorizedHandler(errMsg);
     }

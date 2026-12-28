@@ -25,8 +25,14 @@ import {
   Menu,
   X,
   Search,
+  WifiOff,
 } from 'lucide-react';
 import { apiRequest, setAuthToken, setOnUnauthorized } from './api';
+import {
+  initNativeAndroidUI,
+  subscribeAndroidBackButton,
+  subscribeNetworkStatus,
+} from './utils/androidBridge';
 import {
   AuthUser,
   ChamberSettings,
@@ -112,6 +118,9 @@ export default function App() {
   const searchBoxRef = useRef<HTMLDivElement>(null);
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [isOnline, setIsOnline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
 
   const notify = useCallback((type: 'success' | 'error' | 'info', message: string) => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -120,6 +129,35 @@ export default function App() {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 4500);
   }, []);
+
+  useEffect(() => {
+    initNativeAndroidUI();
+    return subscribeNetworkStatus((connected) => {
+      setIsOnline(connected);
+    });
+  }, []);
+
+  useEffect(() => {
+    return subscribeAndroidBackButton(() => {
+      if (drawerOpen) {
+        setDrawerOpen(false);
+        return true;
+      }
+      if (searchFocused) {
+        setSearchFocused(false);
+        return true;
+      }
+      if (printRx) {
+        setPrintRx(null);
+        return true;
+      }
+      if (user && section !== 'dashboard') {
+        setSection('dashboard');
+        return true;
+      }
+      return false;
+    });
+  }, [drawerOpen, searchFocused, printRx, user, section]);
 
   useEffect(() => {
     setOnUnauthorized((msg) => {
@@ -258,6 +296,12 @@ export default function App() {
   if (!user || !settings) {
     return (
       <>
+        {!isOnline && (
+          <div className="bg-amber-600 text-white text-xs font-medium px-4 py-2 flex items-center justify-center gap-2 no-print">
+            <WifiOff className="w-4 h-4 shrink-0" />
+            <span>ইন্টারনেট সংযোগ বিচ্ছিন্ন। সংযোগ ফিরে এলে পুনরায় চেষ্টা করুন।</span>
+          </div>
+        )}
         <AuthScreen
           needsSetup={needsSetup}
           chamberNameBn={chamberMeta.nameBn}
@@ -432,6 +476,12 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
+        {!isOnline && (
+          <div className="bg-amber-600 text-white text-xs font-medium px-4 py-2 flex items-center justify-center gap-2 no-print">
+            <WifiOff className="w-4 h-4 shrink-0" />
+            <span>ইন্টারনেট সংযোগ বিচ্ছিন্ন। নতুন তথ্য সংরক্ষণ করতে ইন্টারনেট চালু করুন।</span>
+          </div>
+        )}
         {/* Compact Sticky Top Bar with Global Patient Search */}
         <header className="sticky top-0 z-20 h-14 bg-white/95 backdrop-blur-sm border-b border-slate-200 px-3 sm:px-6 flex items-center gap-3 no-print">
           <button
