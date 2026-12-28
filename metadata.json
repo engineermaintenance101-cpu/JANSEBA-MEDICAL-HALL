@@ -1,0 +1,6 @@
+{
+  "name": "Janseba Medical Hall",
+  "description": "জনসেবা মেডিকেল হল — মেডিকেল চেম্বার ও ফার্মেসি ম্যানেজমেন্ট সিস্টেম। রোগীর তথ্য, চিকিৎসা ইতিহাস, প্রেসক্রিপশন, ওষুধের স্টক, বিক্রয়, হিসাব ও রিপোর্ট ব্যবস্থাপনা।",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
