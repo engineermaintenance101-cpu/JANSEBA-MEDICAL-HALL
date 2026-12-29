@@ -10,5 +10,6 @@ data/
 android/keystore.properties
 *.jks
 *.keystore
-
-
+*.p12
+*.pfx
+*.b64

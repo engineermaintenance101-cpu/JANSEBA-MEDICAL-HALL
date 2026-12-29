@@ -5,6 +5,7 @@ export type NavSection =
   | 'patient-register'
   | 'patient-list'
   | 'patient-history'
+  | 'daily-visits'
   | 'new-consultation'
   | 'prescriptions'
   | 'appointments'
@@ -345,4 +346,18 @@ export interface DashboardSummary {
     salesIncome: number;
   }>;
   recentPatients: Patient[];
+}
+
+export interface AutoBackupMeta {
+  id: string;
+  createdAt: string;
+  reason: 'app_update' | 'auto_save' | 'daily_auto' | 'manual';
+  appVersion: string;
+  recordSummary: {
+    patients: number;
+    consultations: number;
+    prescriptions: number;
+    sales: number;
+    medicines: number;
+  };
 }

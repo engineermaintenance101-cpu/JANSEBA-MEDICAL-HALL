@@ -42,13 +42,96 @@ export interface OfflineDatabaseSchema {
 }
 
 const IDB_NAME = 'janseba_medical_offline_db';
-const IDB_VERSION = 1;
+const IDB_VERSION = 2;
 const IDB_STORE = 'state';
 const IDB_KEY = 'database';
+const IDB_VERSION_KEY = 'app_version';
+const IDB_AUTO_BACKUP_STORE = 'auto_backups';
+const MAX_AUTO_BACKUPS = 10;
+
+export const APP_VERSION = '1.0.1';
+
+export interface AutoBackupSnapshot {
+  id: string;
+  createdAt: string;
+  reason: 'app_update' | 'auto_save' | 'daily_auto' | 'manual';
+  appVersion: string;
+  recordSummary: {
+    patients: number;
+    consultations: number;
+    prescriptions: number;
+    sales: number;
+    medicines: number;
+  };
+  collections: {
+    patients: Patient[];
+    consultations: Consultation[];
+    prescriptions: Prescription[];
+    appointments: Appointment[];
+    medicines: Medicine[];
+    medicine_batches: MedicineBatch[];
+    sales: Sale[];
+    sale_items: SaleItem[];
+    suppliers: Supplier[];
+    purchases: Purchase[];
+    expenses: Expense[];
+    payments: PaymentRecord[];
+    chamber_settings: ChamberSettings;
+    audit_logs: AuditLog[];
+  };
+}
 
 let cachedDb: OfflineDatabaseSchema | null = null;
 let idbPromise: Promise<IDBDatabase> | null = null;
 let opQueue: Promise<unknown> = Promise.resolve();
+let lastDailyBackupDay = '';
+
+function hasAnyUserRecords(db: OfflineDatabaseSchema): boolean {
+  return (
+    db.patients.length > 0 ||
+    db.consultations.length > 0 ||
+    db.prescriptions.length > 0 ||
+    db.sales.length > 0 ||
+    db.medicines.length > 0 ||
+    db.expenses.length > 0 ||
+    db.suppliers.length > 0
+  );
+}
+
+function buildSnapshotObject(
+  db: OfflineDatabaseSchema,
+  reason: AutoBackupSnapshot['reason']
+): AutoBackupSnapshot {
+  return {
+    id: `abk_${Date.now()}_${randomHex(4)}`,
+    createdAt: new Date().toISOString(),
+    reason,
+    appVersion: APP_VERSION,
+    recordSummary: {
+      patients: db.patients.length,
+      consultations: db.consultations.length,
+      prescriptions: db.prescriptions.length,
+      sales: db.sales.length,
+      medicines: db.medicines.length,
+    },
+    collections: {
+      patients: db.patients,
+      consultations: db.consultations,
+      prescriptions: db.prescriptions,
+      appointments: db.appointments,
+      medicines: db.medicines,
+      medicine_batches: db.medicine_batches,
+      sales: db.sales,
+      sale_items: db.sale_items,
+      suppliers: db.suppliers,
+      purchases: db.purchases,
+      expenses: db.expenses,
+      payments: db.payments,
+      chamber_settings: db.chamber_settings,
+      audit_logs: db.audit_logs,
+    },
+  };
+}
 
 export function createInitialOfflineDb(): OfflineDatabaseSchema {
   const now = new Date().toISOString();
@@ -70,7 +153,7 @@ export function createInitialOfflineDb(): OfflineDatabaseSchema {
     chamber_settings: {
       id: 'default',
       nameBn: 'জনসেবা মেডিকেল হল',
-      nameEn: 'Janseba Medical Hall',
+      nameEn: 'Jonoseba Medical Hall',
       address: '',
       mobile: '',
       altContact: '',
@@ -105,7 +188,15 @@ function normalizeDb(parsed: Partial<OfflineDatabaseSchema> | null | undefined):
     expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
     payments: Array.isArray(parsed.payments) ? parsed.payments : [],
     users: Array.isArray(parsed.users) ? parsed.users : [],
-    chamber_settings: { ...base.chamber_settings, ...(parsed.chamber_settings || {}) },
+    chamber_settings: {
+      ...base.chamber_settings,
+      ...(parsed.chamber_settings || {}),
+      nameEn:
+        !parsed.chamber_settings?.nameEn ||
+        parsed.chamber_settings.nameEn === 'Janseba Medical Hall'
+          ? 'Jonoseba Medical Hall'
+          : parsed.chamber_settings.nameEn,
+    },
     audit_logs: Array.isArray(parsed.audit_logs) ? parsed.audit_logs : [],
   };
 }
@@ -119,6 +210,9 @@ function openIdb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(IDB_STORE)) {
         db.createObjectStore(IDB_STORE);
       }
+      if (!db.objectStoreNames.contains(IDB_AUTO_BACKUP_STORE)) {
+        db.createObjectStore(IDB_AUTO_BACKUP_STORE, { keyPath: 'id' });
+      }
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => {
@@ -129,32 +223,143 @@ function openIdb(): Promise<IDBDatabase> {
   return idbPromise;
 }
 
+async function saveAutoBackupSnapshot(
+  db: OfflineDatabaseSchema,
+  reason: AutoBackupSnapshot['reason']
+): Promise<AutoBackupSnapshot> {
+  const idb = await openIdb();
+  const snapshot = buildSnapshotObject(db, reason);
+  await new Promise<void>((resolve, reject) => {
+    const tx = idb.transaction(IDB_AUTO_BACKUP_STORE, 'readwrite');
+    const store = tx.objectStore(IDB_AUTO_BACKUP_STORE);
+    store.put(snapshot);
+    const getAllReq = store.getAll();
+    getAllReq.onsuccess = () => {
+      const all = (getAllReq.result as AutoBackupSnapshot[]) || [];
+      if (all.length > MAX_AUTO_BACKUPS) {
+        all.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        for (const old of all.slice(MAX_AUTO_BACKUPS)) {
+          store.delete(old.id);
+        }
+      }
+    };
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('স্বয়ংক্রিয় ব্যাকআপ সংরক্ষণ করা যায়নি।'));
+  });
+  return snapshot;
+}
+
+export async function createManualOrAutoSnapshot(
+  db: OfflineDatabaseSchema,
+  reason: AutoBackupSnapshot['reason']
+): Promise<AutoBackupSnapshot> {
+  const snap = await saveAutoBackupSnapshot(db, reason);
+  db.chamber_settings.lastBackupAt = snap.createdAt;
+  return snap;
+}
+
+export async function listAutoBackupSnapshots(): Promise<
+  Array<Omit<AutoBackupSnapshot, 'collections'>>
+> {
+  const idb = await openIdb();
+  const all = await new Promise<AutoBackupSnapshot[]>((resolve, reject) => {
+    const tx = idb.transaction(IDB_AUTO_BACKUP_STORE, 'readonly');
+    const store = tx.objectStore(IDB_AUTO_BACKUP_STORE);
+    const req = store.getAll();
+    req.onsuccess = () => resolve((req.result as AutoBackupSnapshot[]) || []);
+    req.onerror = () => reject(req.error || new Error('স্বয়ংক্রিয় ব্যাকআপ তালিকা পড়া যায়নি।'));
+  });
+  return all
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map(({ collections: _c, ...meta }) => meta);
+}
+
+export async function getAutoBackupSnapshotById(
+  id: string
+): Promise<AutoBackupSnapshot | null> {
+  const idb = await openIdb();
+  return new Promise<AutoBackupSnapshot | null>((resolve, reject) => {
+    const tx = idb.transaction(IDB_AUTO_BACKUP_STORE, 'readonly');
+    const store = tx.objectStore(IDB_AUTO_BACKUP_STORE);
+    const req = store.get(id);
+    req.onsuccess = () => resolve((req.result as AutoBackupSnapshot) || null);
+    req.onerror = () => reject(req.error || new Error('ব্যাকআপ তথ্য পড়া যায়নি।'));
+  });
+}
+
 export async function getOfflineDb(): Promise<OfflineDatabaseSchema> {
   if (cachedDb) return cachedDb;
   const idb = await openIdb();
-  const data = await new Promise<Partial<OfflineDatabaseSchema> | undefined>((resolve, reject) => {
+  const { raw, prevVersion } = await new Promise<{
+    raw: Partial<OfflineDatabaseSchema> | undefined;
+    prevVersion: string | undefined;
+  }>((resolve, reject) => {
     const tx = idb.transaction(IDB_STORE, 'readonly');
     const store = tx.objectStore(IDB_STORE);
-    const req = store.get(IDB_KEY);
-    req.onsuccess = () => resolve(req.result as Partial<OfflineDatabaseSchema> | undefined);
-    req.onerror = () => reject(req.error || new Error('লোকাল ডাটাবেস পড়া যায়নি।'));
+    const dbReq = store.get(IDB_KEY);
+    const verReq = store.get(IDB_VERSION_KEY);
+    let rawRes: Partial<OfflineDatabaseSchema> | undefined;
+    let verRes: string | undefined;
+    dbReq.onsuccess = () => {
+      rawRes = dbReq.result as Partial<OfflineDatabaseSchema> | undefined;
+    };
+    verReq.onsuccess = () => {
+      verRes = typeof verReq.result === 'string' ? verReq.result : undefined;
+    };
+    tx.oncomplete = () => resolve({ raw: rawRes, prevVersion: verRes });
+    tx.onerror = () => reject(tx.error || new Error('লোকাল ডাটাবেস পড়া যায়নি।'));
   });
-  cachedDb = normalizeDb(data);
-  if (!data) {
-    await persistOfflineDb(cachedDb);
+
+  // Automatically create a safety snapshot before migrating when the app updates
+  if (raw && prevVersion !== APP_VERSION) {
+    const preUpdateDb = normalizeDb(raw);
+    if (hasAnyUserRecords(preUpdateDb)) {
+      try {
+        await saveAutoBackupSnapshot(preUpdateDb, 'app_update');
+        preUpdateDb.chamber_settings.lastBackupAt = new Date().toISOString();
+      } catch {
+        // Never block app startup if snapshot write fails
+      }
+    }
+    cachedDb = preUpdateDb;
+    await persistOfflineDb(cachedDb, true);
+    return cachedDb;
+  }
+
+  cachedDb = normalizeDb(raw);
+  if (!raw || prevVersion !== APP_VERSION) {
+    await persistOfflineDb(cachedDb, true);
   }
   return cachedDb;
 }
 
-export async function persistOfflineDb(db: OfflineDatabaseSchema): Promise<void> {
+export async function persistOfflineDb(
+  db: OfflineDatabaseSchema,
+  skipAutoDaily = false
+): Promise<void> {
   const idb = await openIdb();
   await new Promise<void>((resolve, reject) => {
     const tx = idb.transaction(IDB_STORE, 'readwrite');
     const store = tx.objectStore(IDB_STORE);
-    const req = store.put(db, IDB_KEY);
-    req.onsuccess = () => resolve();
-    req.onerror = () => reject(req.error || new Error('ফোনের মেমোরিতে তথ্য সংরক্ষণ করা যায়নি।'));
+    store.put(db, IDB_KEY);
+    store.put(APP_VERSION, IDB_VERSION_KEY);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('ফোনের মেমোরিতে তথ্য সংরক্ষণ করা যায়নি।'));
   });
+
+  // Save one rolling automatic daily backup whenever data is changed
+  const today = todayDateStr();
+  if (!skipAutoDaily && lastDailyBackupDay !== today && hasAnyUserRecords(db)) {
+    lastDailyBackupDay = today;
+    try {
+      const snap = await saveAutoBackupSnapshot(db, 'daily_auto');
+      db.chamber_settings.lastBackupAt = snap.createdAt;
+      const tx2 = idb.transaction(IDB_STORE, 'readwrite');
+      tx2.objectStore(IDB_STORE).put(db, IDB_KEY);
+    } catch {
+      // Non-fatal
+    }
+  }
 }
 
 export function runOfflineTx<T>(fn: (db: OfflineDatabaseSchema) => Promise<T> | T): Promise<T> {

@@ -344,7 +344,7 @@ function createInitialDb(): DatabaseSchema {
     chamber_settings: {
       id: 'default',
       nameBn: 'জনসেবা মেডিকেল হল',
-      nameEn: 'Janseba Medical Hall',
+      nameEn: 'Jonoseba Medical Hall',
       address: '',
       mobile: '',
       altContact: '',
@@ -392,7 +392,15 @@ function loadDb(): DatabaseSchema {
     expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
     payments: Array.isArray(parsed.payments) ? parsed.payments : [],
     users: Array.isArray(parsed.users) ? parsed.users : [],
-    chamber_settings: { ...base.chamber_settings, ...(parsed.chamber_settings || {}) },
+    chamber_settings: {
+      ...base.chamber_settings,
+      ...(parsed.chamber_settings || {}),
+      nameEn:
+        !parsed.chamber_settings?.nameEn ||
+        parsed.chamber_settings.nameEn === 'Janseba Medical Hall'
+          ? 'Jonoseba Medical Hall'
+          : parsed.chamber_settings.nameEn,
+    },
     audit_logs: Array.isArray(parsed.audit_logs) ? parsed.audit_logs : [],
   };
 }
@@ -1273,12 +1281,36 @@ app.get('/api/patients/:id/history', requireAuth, (req, res) => {
 
 app.get('/api/consultations', requireAuth, (req, res) => {
   const patientId = cleanStr(req.query.patientId, 100);
+  const date = cleanStr(req.query.date, 20);
+  const month = cleanStr(req.query.month, 10);
   let list = db.consultations;
   if (patientId) list = list.filter((c) => c.patientId === patientId);
-  const sorted = [...list].sort(
-    (a, b) => new Date(b.consultationDate).getTime() - new Date(a.consultationDate).getTime()
-  );
-  res.json({ items: sorted });
+
+  const dailyCounts: Record<string, number> = {};
+  if (month && /^\d{4}-\d{2}$/.test(month)) {
+    for (const c of list) {
+      const day = (c.consultationDate || '').slice(0, 10);
+      if (day.startsWith(month)) {
+        dailyCounts[day] = (dailyCounts[day] || 0) + 1;
+      }
+    }
+    list = list.filter((c) => (c.consultationDate || '').slice(0, 7) === month);
+  }
+  if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    list = list.filter((c) => (c.consultationDate || '').slice(0, 10) === date);
+  }
+
+  const sorted = [...list]
+    .sort((a, b) => new Date(b.consultationDate).getTime() - new Date(a.consultationDate).getTime())
+    .map((c) => {
+      const pat = db.patients.find((p) => p.id === c.patientId);
+      return {
+        ...c,
+        patientMobile: pat?.mobile || '',
+        patientGender: pat?.gender || '',
+      };
+    });
+  res.json({ items: sorted, dailyCounts });
 });
 
 app.post('/api/consultations', requireAuth, async (req: AuthedRequest, res) => {
@@ -2401,7 +2433,7 @@ app.put('/api/settings', requireAuth, requireAdmin, async (req: AuthedRequest, r
       db.chamber_settings = {
         ...db.chamber_settings,
         nameBn: cleanStr(req.body?.nameBn, 160) || 'জনসেবা মেডিকেল হল',
-        nameEn: cleanStr(req.body?.nameEn, 160) || 'Janseba Medical Hall',
+        nameEn: cleanStr(req.body?.nameEn, 160) || 'Jonoseba Medical Hall',
         address: cleanStr(req.body?.address, 400),
         mobile: cleanStr(req.body?.mobile, 40),
         altContact: cleanStr(req.body?.altContact, 40),
@@ -2522,7 +2554,7 @@ app.get('/api/backup', requireAuth, requireAdmin, async (req: AuthedRequest, res
       await persistDb();
       res.json({
         exportedAt: now,
-        app: 'Janseba Medical Hall',
+        app: 'Jonoseba Medical Hall',
         version: db.version,
         collections: {
           patients: db.patients,
@@ -2598,6 +2630,165 @@ app.post('/api/restore', requireAuth, requireAdmin, async (req: AuthedRequest, r
   }
 });
 
+const AUTO_BACKUP_DIR = path.resolve(DATA_DIR, 'auto_backups');
+const MAX_SERVER_AUTO_BACKUPS = 10;
+
+function ensureAutoBackupDir(): void {
+  if (!fs.existsSync(AUTO_BACKUP_DIR)) {
+    fs.mkdirSync(AUTO_BACKUP_DIR, { recursive: true });
+  }
+}
+
+function saveServerAutoSnapshot(reason: 'app_update' | 'auto_save' | 'daily_auto' | 'manual') {
+  ensureAutoBackupDir();
+  const id = `abk_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  const now = new Date().toISOString();
+  const snapshot = {
+    id,
+    createdAt: now,
+    reason,
+    appVersion: '1.0.1',
+    recordSummary: {
+      patients: db.patients.length,
+      consultations: db.consultations.length,
+      prescriptions: db.prescriptions.length,
+      sales: db.sales.length,
+      medicines: db.medicines.length,
+    },
+    collections: {
+      patients: db.patients,
+      consultations: db.consultations,
+      prescriptions: db.prescriptions,
+      appointments: db.appointments,
+      medicines: db.medicines,
+      medicine_batches: db.medicine_batches,
+      sales: db.sales,
+      sale_items: db.sale_items,
+      suppliers: db.suppliers,
+      purchases: db.purchases,
+      expenses: db.expenses,
+      payments: db.payments,
+      chamber_settings: db.chamber_settings,
+      audit_logs: db.audit_logs,
+    },
+  };
+  const targetPath = path.resolve(AUTO_BACKUP_DIR, `${id}.json`);
+  if (!targetPath.startsWith(AUTO_BACKUP_DIR + path.sep)) {
+    throw new Error('অবৈধ ব্যাকআপ পাথ।');
+  }
+  fs.writeFileSync(targetPath, JSON.stringify(snapshot), 'utf8');
+  const files = fs
+    .readdirSync(AUTO_BACKUP_DIR)
+    .filter((f) => /^abk_[a-zA-Z0-9_-]+\.json$/.test(f))
+    .sort()
+    .reverse();
+  for (const oldFile of files.slice(MAX_SERVER_AUTO_BACKUPS)) {
+    const oldPath = path.resolve(AUTO_BACKUP_DIR, oldFile);
+    if (oldPath.startsWith(AUTO_BACKUP_DIR + path.sep)) {
+      fs.unlinkSync(oldPath);
+    }
+  }
+  db.chamber_settings.lastBackupAt = now;
+  const { collections: _c, ...meta } = snapshot;
+  return meta;
+}
+
+app.get('/api/auto-backups', requireAuth, requireAdmin, (_req, res) => {
+  try {
+    ensureAutoBackupDir();
+    const files = fs
+      .readdirSync(AUTO_BACKUP_DIR)
+      .filter((f) => /^abk_[a-zA-Z0-9_-]+\.json$/.test(f))
+      .sort()
+      .reverse();
+    const items = [];
+    for (const file of files) {
+      const filePath = path.resolve(AUTO_BACKUP_DIR, file);
+      if (!filePath.startsWith(AUTO_BACKUP_DIR + path.sep)) continue;
+      try {
+        const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+        const { collections: _c, ...meta } = parsed;
+        items.push(meta);
+      } catch {
+        // Skip unreadable file
+      }
+    }
+    res.json({ items });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/auto-backups', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
+  try {
+    await runTransaction(async () => {
+      const meta = saveServerAutoSnapshot('manual');
+      addAuditLog(req.user!, 'BACKUP', 'auto_backups', meta.id, 'তাৎক্ষণিক অটো ব্যাকআপ স্ন্যাপশট সংরক্ষণ');
+      await persistDb();
+      res.status(201).json(meta);
+    });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/auto-backups/:id/restore', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
+  try {
+    await runTransaction(async () => {
+      const snapId = cleanStr(req.params.id, 100);
+      if (!/^abk_[a-zA-Z0-9_-]+$/.test(snapId)) {
+        res.status(400).json({ error: 'অবৈধ ব্যাকআপ আইডি।' });
+        return;
+      }
+      const targetPath = path.resolve(AUTO_BACKUP_DIR, `${snapId}.json`);
+      if (!targetPath.startsWith(AUTO_BACKUP_DIR + path.sep) || !fs.existsSync(targetPath)) {
+        res.status(404).json({ error: 'নির্বাচিত ব্যাকআপটি পাওয়া যায়নি।' });
+        return;
+      }
+      const snap = JSON.parse(fs.readFileSync(targetPath, 'utf8'));
+      const payload = snap?.collections;
+      if (!payload || typeof payload !== 'object') {
+        res.status(400).json({ error: 'ব্যাকআপ ফাইলটি সঠিক ফরম্যাটে নেই।' });
+        return;
+      }
+      saveServerAutoSnapshot('auto_save');
+      const arrayKeys: Array<keyof Omit<DatabaseSchema, 'version' | 'users' | 'chamber_settings'>> = [
+        'patients',
+        'consultations',
+        'prescriptions',
+        'appointments',
+        'medicines',
+        'medicine_batches',
+        'sales',
+        'sale_items',
+        'suppliers',
+        'purchases',
+        'expenses',
+        'payments',
+        'audit_logs',
+      ];
+      for (const k of arrayKeys) {
+        if (Array.isArray(payload[k])) {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          (db as any)[k] = payload[k];
+        }
+      }
+      if (payload.chamber_settings && typeof payload.chamber_settings === 'object') {
+        db.chamber_settings = {
+          ...db.chamber_settings,
+          ...payload.chamber_settings,
+          updatedAt: new Date().toISOString(),
+        };
+      }
+      addAuditLog(req.user!, 'RESTORE', 'auto_backups', snapId, 'স্বয়ংক্রিয় ব্যাকআপ থেকে ডাটাবেস পুনরুদ্ধার করা হয়েছে');
+      await persistDb();
+      res.json({ ok: true, restoredAt: new Date().toISOString() });
+    });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
 // ======================== VITE / STATIC HOSTING ========================
 
 async function startServer() {
@@ -2617,7 +2808,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Janseba Medical Hall server running on http://localhost:${PORT}`);
+    console.log(`Jonoseba Medical Hall server running on http://localhost:${PORT}`);
   });
 }
 

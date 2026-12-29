@@ -19,16 +19,19 @@ import {
   addAuditLog,
   cleanNum,
   cleanStr,
+  createManualOrAutoSnapshot,
   daysUntilDate,
   generateInvoiceNo,
   generateMedicineCode,
   generatePatientCode,
   generatePrescriptionNo,
   generatePurchaseNo,
+  getAutoBackupSnapshotById,
   getMonthlyTotals,
   getPatientVisitStats,
   hashPasswordOffline,
   isValidBDMobile,
+  listAutoBackupSnapshots,
   newId,
   OfflineDatabaseSchema,
   OfflineDbUser,
@@ -573,12 +576,36 @@ export async function handleOfflineApiRequest<T>(
 
     if (method === 'GET' && path === '/api/consultations') {
       const patientId = cleanStr(query.get('patientId'), 100);
+      const date = cleanStr(query.get('date'), 20);
+      const month = cleanStr(query.get('month'), 10);
       let list = db.consultations;
       if (patientId) list = list.filter((c) => c.patientId === patientId);
-      const sorted = [...list].sort(
-        (a, b) => new Date(b.consultationDate).getTime() - new Date(a.consultationDate).getTime()
-      );
-      return { items: sorted } as T;
+
+      const dailyCounts: Record<string, number> = {};
+      if (month && /^\d{4}-\d{2}$/.test(month)) {
+        for (const c of list) {
+          const day = (c.consultationDate || '').slice(0, 10);
+          if (day.startsWith(month)) {
+            dailyCounts[day] = (dailyCounts[day] || 0) + 1;
+          }
+        }
+        list = list.filter((c) => (c.consultationDate || '').slice(0, 7) === month);
+      }
+      if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        list = list.filter((c) => (c.consultationDate || '').slice(0, 10) === date);
+      }
+
+      const sorted = [...list]
+        .sort((a, b) => new Date(b.consultationDate).getTime() - new Date(a.consultationDate).getTime())
+        .map((c) => {
+          const pat = db.patients.find((p) => p.id === c.patientId);
+          return {
+            ...c,
+            patientMobile: pat?.mobile || '',
+            patientGender: pat?.gender || '',
+          };
+        });
+      return { items: sorted, dailyCounts } as T;
     }
 
     if (method === 'POST' && path === '/api/consultations') {
@@ -1500,7 +1527,7 @@ export async function handleOfflineApiRequest<T>(
       db.chamber_settings = {
         ...db.chamber_settings,
         nameBn: cleanStr(body.nameBn, 160) || 'জনসেবা মেডিকেল হল',
-        nameEn: cleanStr(body.nameEn, 160) || 'Janseba Medical Hall',
+        nameEn: cleanStr(body.nameEn, 160) || 'Jonoseba Medical Hall',
         address: cleanStr(body.address, 400),
         mobile: cleanStr(body.mobile, 40),
         altContact: cleanStr(body.altContact, 40),
@@ -1600,7 +1627,7 @@ export async function handleOfflineApiRequest<T>(
       await persistOfflineDb(db);
       return {
         exportedAt: now,
-        app: 'Janseba Medical Hall',
+        app: 'Jonoseba Medical Hall',
         version: db.version,
         collections: {
           patients: db.patients,
@@ -1661,6 +1688,58 @@ export async function handleOfflineApiRequest<T>(
       }
       addAuditLog(db, user, 'RESTORE', 'database', 'full', 'ব্যাকআপ ফাইল থেকে ডাটাবেস পুনরুদ্ধার করা হয়েছে');
       await persistOfflineDb(db);
+      return { ok: true, restoredAt: new Date().toISOString() } as T;
+    }
+
+    if (method === 'GET' && path === '/api/auto-backups') {
+      requireOfflineAdmin(user);
+      const items = await listAutoBackupSnapshots();
+      return { items } as T;
+    }
+
+    if (method === 'POST' && path === '/api/auto-backups') {
+      requireOfflineAdmin(user);
+      const snap = await createManualOrAutoSnapshot(db, 'manual');
+      addAuditLog(db, user, 'BACKUP', 'auto_backups', snap.id, 'তাৎক্ষণিক অটো ব্যাকআপ স্ন্যাপশট সংরক্ষণ');
+      await persistOfflineDb(db, true);
+      const { collections: _c, ...meta } = snap;
+      return meta as T;
+    }
+
+    const autoBackupRestoreMatch = path.match(/^\/api\/auto-backups\/([^/]+)\/restore$/);
+    if (method === 'POST' && autoBackupRestoreMatch) {
+      requireOfflineAdmin(user);
+      const snapId = decodeURIComponent(autoBackupRestoreMatch[1]);
+      if (!/^abk_[a-zA-Z0-9_-]+$/.test(snapId)) {
+        throw new OfflineHttpError('অবৈধ ব্যাকআপ আইডি।', 400);
+      }
+      const snap = await getAutoBackupSnapshotById(snapId);
+      if (!snap) throw new OfflineHttpError('নির্বাচিত ব্যাকআপটি পাওয়া যায়নি।', 404);
+      // Save a pre-restore safety snapshot before overwriting
+      await createManualOrAutoSnapshot(db, 'auto_save');
+      const payload = snap.collections;
+      db.patients = Array.isArray(payload.patients) ? payload.patients : [];
+      db.consultations = Array.isArray(payload.consultations) ? payload.consultations : [];
+      db.prescriptions = Array.isArray(payload.prescriptions) ? payload.prescriptions : [];
+      db.appointments = Array.isArray(payload.appointments) ? payload.appointments : [];
+      db.medicines = Array.isArray(payload.medicines) ? payload.medicines : [];
+      db.medicine_batches = Array.isArray(payload.medicine_batches) ? payload.medicine_batches : [];
+      db.sales = Array.isArray(payload.sales) ? payload.sales : [];
+      db.sale_items = Array.isArray(payload.sale_items) ? payload.sale_items : [];
+      db.suppliers = Array.isArray(payload.suppliers) ? payload.suppliers : [];
+      db.purchases = Array.isArray(payload.purchases) ? payload.purchases : [];
+      db.expenses = Array.isArray(payload.expenses) ? payload.expenses : [];
+      db.payments = Array.isArray(payload.payments) ? payload.payments : [];
+      db.audit_logs = Array.isArray(payload.audit_logs) ? payload.audit_logs : [];
+      if (payload.chamber_settings && typeof payload.chamber_settings === 'object') {
+        db.chamber_settings = {
+          ...db.chamber_settings,
+          ...payload.chamber_settings,
+          updatedAt: new Date().toISOString(),
+        };
+      }
+      addAuditLog(db, user, 'RESTORE', 'auto_backups', snap.id, 'স্বয়ংক্রিয় ব্যাকআপ থেকে ডাটাবেস পুনরুদ্ধার করা হয়েছে');
+      await persistOfflineDb(db, true);
       return { ok: true, restoredAt: new Date().toISOString() } as T;
     }
 

@@ -12,6 +12,7 @@ import {
   Stethoscope,
   FileText,
   CalendarClock,
+  CalendarDays,
   Pill,
   ShoppingCart,
   Truck,
@@ -60,6 +61,7 @@ import {
   PurchasesView,
   SuppliersView,
 } from './components/SupplyAndAccountsView';
+import DailyVisitsView from './components/DailyVisitsView';
 import {
   BackupView,
   ChamberSettingsView,
@@ -80,6 +82,7 @@ const NAV_ITEMS: Array<{
   { id: 'patient-register', label: 'রোগী নিবন্ধন', icon: UserPlus, group: 'main' },
   { id: 'patient-list', label: 'রোগীর তালিকা', icon: Users, group: 'main' },
   { id: 'patient-history', label: 'চিকিৎসা ইতিহাস', icon: History, group: 'main' },
+  { id: 'daily-visits', label: 'তারিখ অনুযায়ী রোগী', icon: CalendarDays, group: 'main' },
   { id: 'new-consultation', label: 'নতুন পরামর্শ', icon: Stethoscope, group: 'main' },
   { id: 'prescriptions', label: 'প্রেসক্রিপশন', icon: FileText, group: 'main' },
   { id: 'appointments', label: 'অ্যাপয়েন্টমেন্ট', icon: CalendarClock, group: 'main' },
@@ -99,7 +102,7 @@ export default function App() {
   const [needsSetup, setNeedsSetup] = useState(false);
   const [chamberMeta, setChamberMeta] = useState({
     nameBn: 'জনসেবা মেডিকেল হল',
-    nameEn: 'Janseba Medical Hall',
+    nameEn: 'Jonoseba Medical Hall',
   });
   const [user, setUser] = useState<AuthUser | null>(null);
   const [settings, setSettings] = useState<ChamberSettings | null>(null);
@@ -600,6 +603,12 @@ export default function App() {
                 setPrintRx(rx);
                 setSection('prescriptions');
               }}
+              notify={notify}
+            />
+          )}
+          {section === 'daily-visits' && (
+            <DailyVisitsView
+              onOpenPatient={openPatientHistory}
               notify={notify}
             />
           )}

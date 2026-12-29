@@ -11351,6 +11351,58 @@ var CalendarClock = createLucideIcon("calendar-clock", [
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
+var CalendarDays = createLucideIcon("calendar-days", [
+	["path", {
+		d: "M8 2v4",
+		key: "1cmpym"
+	}],
+	["path", {
+		d: "M16 2v4",
+		key: "4m81vk"
+	}],
+	["rect", {
+		width: "18",
+		height: "18",
+		x: "3",
+		y: "4",
+		rx: "2",
+		key: "1hopcy"
+	}],
+	["path", {
+		d: "M3 10h18",
+		key: "8toen8"
+	}],
+	["path", {
+		d: "M8 14h.01",
+		key: "6423bh"
+	}],
+	["path", {
+		d: "M12 14h.01",
+		key: "1etili"
+	}],
+	["path", {
+		d: "M16 14h.01",
+		key: "1gbofw"
+	}],
+	["path", {
+		d: "M8 18h.01",
+		key: "lrp35t"
+	}],
+	["path", {
+		d: "M12 18h.01",
+		key: "mhygvu"
+	}],
+	["path", {
+		d: "M16 18h.01",
+		key: "kzsmim"
+	}]
+]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
 var Calendar = createLucideIcon("calendar", [
 	["path", {
 		d: "M8 2v4",
@@ -11474,6 +11526,21 @@ var CircleCheck = createLucideIcon("circle-check", [["circle", {
 }], ["path", {
 	d: "m9 12 2 2 4-4",
 	key: "dzmm74"
+}]]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
+var Clock = createLucideIcon("clock", [["path", {
+	d: "M12 6v6l4 2",
+	key: "mmk7yg"
+}], ["circle", {
+	cx: "12",
+	cy: "12",
+	r: "10",
+	key: "1mglay"
 }]]);
 /**
 * @license lucide-react v0.546.0 - ISC
@@ -12796,12 +12863,51 @@ var CapacitorHttpPluginWeb = class extends WebPlugin {
 registerPlugin("CapacitorHttp", { web: () => new CapacitorHttpPluginWeb() });
 // src/offline/offlineDb.ts
 var IDB_NAME = "janseba_medical_offline_db";
-var IDB_VERSION = 1;
+var IDB_VERSION = 2;
 var IDB_STORE = "state";
 var IDB_KEY = "database";
+var IDB_VERSION_KEY = "app_version";
+var IDB_AUTO_BACKUP_STORE = "auto_backups";
+var MAX_AUTO_BACKUPS = 10;
+var APP_VERSION = "1.0.1";
 var cachedDb = null;
 var idbPromise = null;
 var opQueue = Promise.resolve();
+var lastDailyBackupDay = "";
+function hasAnyUserRecords(db) {
+	return db.patients.length > 0 || db.consultations.length > 0 || db.prescriptions.length > 0 || db.sales.length > 0 || db.medicines.length > 0 || db.expenses.length > 0 || db.suppliers.length > 0;
+}
+function buildSnapshotObject(db, reason) {
+	return {
+		id: `abk_${Date.now()}_${randomHex(4)}`,
+		createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+		reason,
+		appVersion: APP_VERSION,
+		recordSummary: {
+			patients: db.patients.length,
+			consultations: db.consultations.length,
+			prescriptions: db.prescriptions.length,
+			sales: db.sales.length,
+			medicines: db.medicines.length
+		},
+		collections: {
+			patients: db.patients,
+			consultations: db.consultations,
+			prescriptions: db.prescriptions,
+			appointments: db.appointments,
+			medicines: db.medicines,
+			medicine_batches: db.medicine_batches,
+			sales: db.sales,
+			sale_items: db.sale_items,
+			suppliers: db.suppliers,
+			purchases: db.purchases,
+			expenses: db.expenses,
+			payments: db.payments,
+			chamber_settings: db.chamber_settings,
+			audit_logs: db.audit_logs
+		}
+	};
+}
 function createInitialOfflineDb() {
 	return {
 		version: 1,
@@ -12821,7 +12927,7 @@ function createInitialOfflineDb() {
 		chamber_settings: {
 			id: "default",
 			nameBn: "জনসেবা মেডিকেল হল",
-			nameEn: "Janseba Medical Hall",
+			nameEn: "Jonoseba Medical Hall",
 			address: "",
 			mobile: "",
 			altContact: "",
@@ -12857,7 +12963,8 @@ function normalizeDb(parsed) {
 		users: Array.isArray(parsed.users) ? parsed.users : [],
 		chamber_settings: {
 			...base.chamber_settings,
-			...parsed.chamber_settings || {}
+			...parsed.chamber_settings || {},
+			nameEn: !parsed.chamber_settings?.nameEn || parsed.chamber_settings.nameEn === "Janseba Medical Hall" ? "Jonoseba Medical Hall" : parsed.chamber_settings.nameEn
 		},
 		audit_logs: Array.isArray(parsed.audit_logs) ? parsed.audit_logs : []
 	};
@@ -12869,6 +12976,7 @@ function openIdb() {
 		req.onupgradeneeded = () => {
 			const db = req.result;
 			if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
+			if (!db.objectStoreNames.contains(IDB_AUTO_BACKUP_STORE)) db.createObjectStore(IDB_AUTO_BACKUP_STORE, { keyPath: "id" });
 		};
 		req.onsuccess = () => resolve(req.result);
 		req.onerror = () => {
@@ -12878,25 +12986,102 @@ function openIdb() {
 	});
 	return idbPromise;
 }
+async function saveAutoBackupSnapshot(db, reason) {
+	const idb = await openIdb();
+	const snapshot = buildSnapshotObject(db, reason);
+	await new Promise((resolve, reject) => {
+		const tx = idb.transaction(IDB_AUTO_BACKUP_STORE, "readwrite");
+		const store = tx.objectStore(IDB_AUTO_BACKUP_STORE);
+		store.put(snapshot);
+		const getAllReq = store.getAll();
+		getAllReq.onsuccess = () => {
+			const all = getAllReq.result || [];
+			if (all.length > MAX_AUTO_BACKUPS) {
+				all.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+				for (const old of all.slice(MAX_AUTO_BACKUPS)) store.delete(old.id);
+			}
+		};
+		tx.oncomplete = () => resolve();
+		tx.onerror = () => reject(tx.error || /* @__PURE__ */ new Error("স্বয়ংক্রিয় ব্যাকআপ সংরক্ষণ করা যায়নি।"));
+	});
+	return snapshot;
+}
+async function createManualOrAutoSnapshot(db, reason) {
+	const snap = await saveAutoBackupSnapshot(db, reason);
+	db.chamber_settings.lastBackupAt = snap.createdAt;
+	return snap;
+}
+async function listAutoBackupSnapshots() {
+	const idb = await openIdb();
+	return (await new Promise((resolve, reject) => {
+		const req = idb.transaction(IDB_AUTO_BACKUP_STORE, "readonly").objectStore(IDB_AUTO_BACKUP_STORE).getAll();
+		req.onsuccess = () => resolve(req.result || []);
+		req.onerror = () => reject(req.error || /* @__PURE__ */ new Error("স্বয়ংক্রিয় ব্যাকআপ তালিকা পড়া যায়নি।"));
+	})).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(({ collections: _c, ...meta }) => meta);
+}
+async function getAutoBackupSnapshotById(id) {
+	const idb = await openIdb();
+	return new Promise((resolve, reject) => {
+		const req = idb.transaction(IDB_AUTO_BACKUP_STORE, "readonly").objectStore(IDB_AUTO_BACKUP_STORE).get(id);
+		req.onsuccess = () => resolve(req.result || null);
+		req.onerror = () => reject(req.error || /* @__PURE__ */ new Error("ব্যাকআপ তথ্য পড়া যায়নি।"));
+	});
+}
 async function getOfflineDb() {
 	if (cachedDb) return cachedDb;
 	const idb = await openIdb();
-	const data = await new Promise((resolve, reject) => {
-		const req = idb.transaction(IDB_STORE, "readonly").objectStore(IDB_STORE).get(IDB_KEY);
-		req.onsuccess = () => resolve(req.result);
-		req.onerror = () => reject(req.error || /* @__PURE__ */ new Error("লোকাল ডাটাবেস পড়া যায়নি।"));
+	const { raw, prevVersion } = await new Promise((resolve, reject) => {
+		const tx = idb.transaction(IDB_STORE, "readonly");
+		const store = tx.objectStore(IDB_STORE);
+		const dbReq = store.get(IDB_KEY);
+		const verReq = store.get(IDB_VERSION_KEY);
+		let rawRes;
+		let verRes;
+		dbReq.onsuccess = () => {
+			rawRes = dbReq.result;
+		};
+		verReq.onsuccess = () => {
+			verRes = typeof verReq.result === "string" ? verReq.result : void 0;
+		};
+		tx.oncomplete = () => resolve({
+			raw: rawRes,
+			prevVersion: verRes
+		});
+		tx.onerror = () => reject(tx.error || /* @__PURE__ */ new Error("লোকাল ডাটাবেস পড়া যায়নি।"));
 	});
-	cachedDb = normalizeDb(data);
-	if (!data) await persistOfflineDb(cachedDb);
+	if (raw && prevVersion !== "1.0.1") {
+		const preUpdateDb = normalizeDb(raw);
+		if (hasAnyUserRecords(preUpdateDb)) try {
+			await saveAutoBackupSnapshot(preUpdateDb, "app_update");
+			preUpdateDb.chamber_settings.lastBackupAt = (/* @__PURE__ */ new Date()).toISOString();
+		} catch {}
+		cachedDb = preUpdateDb;
+		await persistOfflineDb(cachedDb, true);
+		return cachedDb;
+	}
+	cachedDb = normalizeDb(raw);
+	if (!raw || prevVersion !== "1.0.1") await persistOfflineDb(cachedDb, true);
 	return cachedDb;
 }
-async function persistOfflineDb(db) {
+async function persistOfflineDb(db, skipAutoDaily = false) {
 	const idb = await openIdb();
 	await new Promise((resolve, reject) => {
-		const req = idb.transaction(IDB_STORE, "readwrite").objectStore(IDB_STORE).put(db, IDB_KEY);
-		req.onsuccess = () => resolve();
-		req.onerror = () => reject(req.error || /* @__PURE__ */ new Error("ফোনের মেমোরিতে তথ্য সংরক্ষণ করা যায়নি।"));
+		const tx = idb.transaction(IDB_STORE, "readwrite");
+		const store = tx.objectStore(IDB_STORE);
+		store.put(db, IDB_KEY);
+		store.put(APP_VERSION, IDB_VERSION_KEY);
+		tx.oncomplete = () => resolve();
+		tx.onerror = () => reject(tx.error || /* @__PURE__ */ new Error("ফোনের মেমোরিতে তথ্য সংরক্ষণ করা যায়নি।"));
 	});
+	const today = todayDateStr();
+	if (!skipAutoDaily && lastDailyBackupDay !== today && hasAnyUserRecords(db)) {
+		lastDailyBackupDay = today;
+		try {
+			const snap = await saveAutoBackupSnapshot(db, "daily_auto");
+			db.chamber_settings.lastBackupAt = snap.createdAt;
+			idb.transaction(IDB_STORE, "readwrite").objectStore(IDB_STORE).put(db, IDB_KEY);
+		} catch {}
+	}
 }
 function runOfflineTx(fn) {
 	const next = opQueue.then(async () => {
@@ -13536,9 +13721,30 @@ async function handleOfflineApiRequest(rawUrl, options = {}, authToken = null) {
 		}
 		if (method === "GET" && path === "/api/consultations") {
 			const patientId = cleanStr(query.get("patientId"), 100);
+			const date = cleanStr(query.get("date"), 20);
+			const month = cleanStr(query.get("month"), 10);
 			let list = db.consultations;
 			if (patientId) list = list.filter((c) => c.patientId === patientId);
-			return { items: [...list].sort((a, b) => new Date(b.consultationDate).getTime() - new Date(a.consultationDate).getTime()) };
+			const dailyCounts = {};
+			if (month && /^\d{4}-\d{2}$/.test(month)) {
+				for (const c of list) {
+					const day = (c.consultationDate || "").slice(0, 10);
+					if (day.startsWith(month)) dailyCounts[day] = (dailyCounts[day] || 0) + 1;
+				}
+				list = list.filter((c) => (c.consultationDate || "").slice(0, 7) === month);
+			}
+			if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) list = list.filter((c) => (c.consultationDate || "").slice(0, 10) === date);
+			return {
+				items: [...list].sort((a, b) => new Date(b.consultationDate).getTime() - new Date(a.consultationDate).getTime()).map((c) => {
+					const pat = db.patients.find((p) => p.id === c.patientId);
+					return {
+						...c,
+						patientMobile: pat?.mobile || "",
+						patientGender: pat?.gender || ""
+					};
+				}),
+				dailyCounts
+			};
 		}
 		if (method === "POST" && path === "/api/consultations") {
 			const patient = db.patients.find((p) => p.id === body.patientId);
@@ -14300,7 +14506,7 @@ async function handleOfflineApiRequest(rawUrl, options = {}, authToken = null) {
 			db.chamber_settings = {
 				...db.chamber_settings,
 				nameBn: cleanStr(body.nameBn, 160) || "জনসেবা মেডিকেল হল",
-				nameEn: cleanStr(body.nameEn, 160) || "Janseba Medical Hall",
+				nameEn: cleanStr(body.nameEn, 160) || "Jonoseba Medical Hall",
 				address: cleanStr(body.address, 400),
 				mobile: cleanStr(body.mobile, 40),
 				altContact: cleanStr(body.altContact, 40),
@@ -14387,7 +14593,7 @@ async function handleOfflineApiRequest(rawUrl, options = {}, authToken = null) {
 			await persistOfflineDb(db);
 			return {
 				exportedAt: now,
-				app: "Janseba Medical Hall",
+				app: "Jonoseba Medical Hall",
 				version: db.version,
 				collections: {
 					patients: db.patients,
@@ -14435,6 +14641,52 @@ async function handleOfflineApiRequest(rawUrl, options = {}, authToken = null) {
 			};
 			addAuditLog(db, user, "RESTORE", "database", "full", "ব্যাকআপ ফাইল থেকে ডাটাবেস পুনরুদ্ধার করা হয়েছে");
 			await persistOfflineDb(db);
+			return {
+				ok: true,
+				restoredAt: (/* @__PURE__ */ new Date()).toISOString()
+			};
+		}
+		if (method === "GET" && path === "/api/auto-backups") {
+			requireOfflineAdmin(user);
+			return { items: await listAutoBackupSnapshots() };
+		}
+		if (method === "POST" && path === "/api/auto-backups") {
+			requireOfflineAdmin(user);
+			const snap = await createManualOrAutoSnapshot(db, "manual");
+			addAuditLog(db, user, "BACKUP", "auto_backups", snap.id, "তাৎক্ষণিক অটো ব্যাকআপ স্ন্যাপশট সংরক্ষণ");
+			await persistOfflineDb(db, true);
+			const { collections: _c, ...meta } = snap;
+			return meta;
+		}
+		const autoBackupRestoreMatch = path.match(/^\/api\/auto-backups\/([^/]+)\/restore$/);
+		if (method === "POST" && autoBackupRestoreMatch) {
+			requireOfflineAdmin(user);
+			const snapId = decodeURIComponent(autoBackupRestoreMatch[1]);
+			if (!/^abk_[a-zA-Z0-9_-]+$/.test(snapId)) throw new OfflineHttpError("অবৈধ ব্যাকআপ আইডি।", 400);
+			const snap = await getAutoBackupSnapshotById(snapId);
+			if (!snap) throw new OfflineHttpError("নির্বাচিত ব্যাকআপটি পাওয়া যায়নি।", 404);
+			await createManualOrAutoSnapshot(db, "auto_save");
+			const payload = snap.collections;
+			db.patients = Array.isArray(payload.patients) ? payload.patients : [];
+			db.consultations = Array.isArray(payload.consultations) ? payload.consultations : [];
+			db.prescriptions = Array.isArray(payload.prescriptions) ? payload.prescriptions : [];
+			db.appointments = Array.isArray(payload.appointments) ? payload.appointments : [];
+			db.medicines = Array.isArray(payload.medicines) ? payload.medicines : [];
+			db.medicine_batches = Array.isArray(payload.medicine_batches) ? payload.medicine_batches : [];
+			db.sales = Array.isArray(payload.sales) ? payload.sales : [];
+			db.sale_items = Array.isArray(payload.sale_items) ? payload.sale_items : [];
+			db.suppliers = Array.isArray(payload.suppliers) ? payload.suppliers : [];
+			db.purchases = Array.isArray(payload.purchases) ? payload.purchases : [];
+			db.expenses = Array.isArray(payload.expenses) ? payload.expenses : [];
+			db.payments = Array.isArray(payload.payments) ? payload.payments : [];
+			db.audit_logs = Array.isArray(payload.audit_logs) ? payload.audit_logs : [];
+			if (payload.chamber_settings && typeof payload.chamber_settings === "object") db.chamber_settings = {
+				...db.chamber_settings,
+				...payload.chamber_settings,
+				updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+			};
+			addAuditLog(db, user, "RESTORE", "auto_backups", snap.id, "স্বয়ংক্রিয় ব্যাকআপ থেকে ডাটাবেস পুনরুদ্ধার করা হয়েছে");
+			await persistOfflineDb(db, true);
 			return {
 				ok: true,
 				restoredAt: (/* @__PURE__ */ new Date()).toISOString()
@@ -14625,11 +14877,11 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 };
 var __vitePreloadThunk = (factory, deps, importerUrl) => __vitePreload(factory, deps, importerUrl).then((thunk) => thunk?.());
 // node_modules/@capacitor/app/dist/esm/index.js
-var App$1 = registerPlugin("App", { web: () => __vitePreloadThunk(() => import("./web-DccK87Oe.js").then((m) => () => new m.AppWeb()), []) });
+var App$1 = registerPlugin("App", { web: () => __vitePreloadThunk(() => import("./web-CmdDA0ha.js").then((m) => () => new m.AppWeb()), []) });
 // node_modules/@capacitor/network/dist/esm/index.js
-var Network = registerPlugin("Network", { web: () => __vitePreloadThunk(() => import("./web-CTX0NG2G.js").then((m) => () => new m.NetworkWeb()), []) });
+var Network = registerPlugin("Network", { web: () => __vitePreloadThunk(() => import("./web-D2oE-WwD.js").then((m) => () => new m.NetworkWeb()), []) });
 // node_modules/@capacitor/splash-screen/dist/esm/index.js
-var SplashScreen = registerPlugin("SplashScreen", { web: () => __vitePreloadThunk(() => import("./web-AbPKhj51.js").then((m) => () => new m.SplashScreenWeb()), []) });
+var SplashScreen = registerPlugin("SplashScreen", { web: () => __vitePreloadThunk(() => import("./web-Bs1hnKe5.js").then((m) => () => new m.SplashScreenWeb()), []) });
 // node_modules/@capacitor/status-bar/dist/esm/definitions.js
 var Style;
 (function(Style) {
@@ -46353,6 +46605,12 @@ function DashboardView({ onNavigate, onOpenPatient }) {
 					}),
 					/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
 						type: "button",
+						onClick: () => onNavigate("daily-visits"),
+						className: btnSecondaryCls,
+						children: [/* @__PURE__ */ import_jsx_runtime.jsx(CalendarDays, { className: "w-4 h-4" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "তারিখ অনুযায়ী রোগী" })]
+					}),
+					/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+						type: "button",
 						onClick: () => onNavigate("sales"),
 						className: btnSecondaryCls,
 						children: [/* @__PURE__ */ import_jsx_runtime.jsx(ShoppingCart, { className: "w-4 h-4" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "ওষুধ বিক্রয়" })]
@@ -52408,6 +52666,437 @@ function AccountsView({ user, notify }) {
 				danger: true,
 				onConfirm: handleDeleteExp,
 				onCancel: () => setDeleteTarget(null)
+			})
+		]
+	});
+}
+// src/components/DailyVisitsView.tsx
+var BN_WEEKDAYS = [
+	"রবি",
+	"সোম",
+	"মঙ্গল",
+	"বুধ",
+	"বৃহঃ",
+	"শুক্র",
+	"শনি"
+];
+function shiftDateStr(dateStr, deltaDays) {
+	const [y, m, d] = dateStr.split("-").map(Number);
+	const dt = new Date(y, (m || 1) - 1, (d || 1) + deltaDays);
+	return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+}
+function formatTimeBn(iso) {
+	if (!iso) return "—";
+	const dt = new Date(iso);
+	if (Number.isNaN(dt.getTime())) return "—";
+	const hours = dt.getHours();
+	const mins = String(dt.getMinutes()).padStart(2, "0");
+	return `${hours < 12 ? "সকাল" : hours < 16 ? "দুপুর" : hours < 19 ? "বিকাল" : "রাত"} ${toBengaliDigits(`${hours % 12 || 12}:${mins}`)}`;
+}
+function DailyVisitsView({ onOpenPatient, notify }) {
+	const today = import_react.useMemo(() => todayInputValue(), []);
+	const [selectedDate, setSelectedDate] = import_react.useState(today);
+	const [selectedMonth, setSelectedMonth] = import_react.useState(today.slice(0, 7));
+	const [dailyCounts, setDailyCounts] = import_react.useState({});
+	const [visits, setVisits] = import_react.useState([]);
+	const [loadingMonth, setLoadingMonth] = import_react.useState(true);
+	const [loadingDay, setLoadingDay] = import_react.useState(true);
+	const loadMonthCounts = import_react.useCallback(async (month) => {
+		setLoadingMonth(true);
+		try {
+			const res = await apiRequest(`/api/consultations?month=${encodeURIComponent(month)}`);
+			if (res.dailyCounts) setDailyCounts(res.dailyCounts);
+			else {
+				const map = {};
+				for (const item of res.items || []) {
+					const day = (item.consultationDate || "").slice(0, 10);
+					if (day.startsWith(month)) map[day] = (map[day] || 0) + 1;
+				}
+				setDailyCounts(map);
+			}
+		} catch (err) {
+			notify("error", err.message || "মাসের রোগী তালিকা লোড করা যায়নি।");
+		} finally {
+			setLoadingMonth(false);
+		}
+	}, [notify]);
+	const loadDayVisits = import_react.useCallback(async (date) => {
+		setLoadingDay(true);
+		try {
+			const res = await apiRequest(`/api/consultations?date=${encodeURIComponent(date)}`);
+			setVisits(res.items || []);
+		} catch (err) {
+			notify("error", err.message || "তারিখ অনুযায়ী রোগীর তালিকা লোড করা যায়নি।");
+			setVisits([]);
+		} finally {
+			setLoadingDay(false);
+		}
+	}, [notify]);
+	import_react.useEffect(() => {
+		loadMonthCounts(selectedMonth);
+	}, [selectedMonth, loadMonthCounts]);
+	import_react.useEffect(() => {
+		loadDayVisits(selectedDate);
+		const monthPart = selectedDate.slice(0, 7);
+		if (monthPart !== selectedMonth && /^\d{4}-\d{2}$/.test(monthPart)) setSelectedMonth(monthPart);
+	}, [
+		selectedDate,
+		selectedMonth,
+		loadDayVisits
+	]);
+	const calendarCells = import_react.useMemo(() => {
+		const [yStr, mStr] = selectedMonth.split("-");
+		const year = Number(yStr) || (/* @__PURE__ */ new Date()).getFullYear();
+		const monthIndex = (Number(mStr) || 1) - 1;
+		const firstDayWeekday = new Date(year, monthIndex, 1).getDay();
+		const totalDays = new Date(year, monthIndex + 1, 0).getDate();
+		const cells = [];
+		for (let i = 0; i < firstDayWeekday; i++) cells.push({
+			day: null,
+			dateStr: `empty-${i}`,
+			count: 0
+		});
+		for (let d = 1; d <= totalDays; d++) {
+			const dateStr = `${selectedMonth}-${String(d).padStart(2, "0")}`;
+			cells.push({
+				day: d,
+				dateStr,
+				count: dailyCounts[dateStr] || 0
+			});
+		}
+		return cells;
+	}, [selectedMonth, dailyCounts]);
+	const summary = import_react.useMemo(() => {
+		const uniquePatients = new Set(visits.map((v) => v.patientId)).size;
+		const totalFees = visits.reduce((sum, v) => sum + (Number(v.consultationFee) || 0), 0);
+		return {
+			uniquePatients,
+			totalVisits: visits.length,
+			totalFees
+		};
+	}, [visits]);
+	const totalMonthVisits = import_react.useMemo(() => Object.values(dailyCounts).reduce((sum, c) => sum + c, 0), [dailyCounts]);
+	const handleMonthChange = (nextMonth) => {
+		if (!/^\d{4}-\d{2}$/.test(nextMonth)) return;
+		setSelectedMonth(nextMonth);
+		if (!selectedDate.startsWith(nextMonth)) setSelectedDate(`${nextMonth}-01`);
+	};
+	return /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+		className: "space-y-6",
+		children: [
+			/* @__PURE__ */ import_jsx_runtime.jsx(SectionHeader, {
+				title: "তারিখ অনুযায়ী রোগী",
+				subtitle: "কোন তারিখে কোন কোন রোগী দেখেছেন তা ক্যালেন্ডার বা তারিখ নির্বাচন করে সহজেই দেখুন",
+				actions: /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+					className: "flex flex-wrap items-center gap-2",
+					children: [/* @__PURE__ */ import_jsx_runtime.jsx("button", {
+						type: "button",
+						onClick: () => setSelectedDate(shiftDateStr(today, -1)),
+						className: btnSecondaryCls,
+						children: "গতকাল"
+					}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
+						type: "button",
+						onClick: () => setSelectedDate(today),
+						className: btnSecondaryCls,
+						children: "আজ"
+					})]
+				})
+			}),
+			/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+				className: "bg-white border border-slate-200 rounded-xl p-4 sm:p-6 space-y-5",
+				children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+					className: "flex flex-col sm:flex-row sm:items-center justify-between gap-4",
+					children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+						className: "flex items-center gap-2",
+						children: [
+							/* @__PURE__ */ import_jsx_runtime.jsx("button", {
+								type: "button",
+								"aria-label": "আগের দিন",
+								onClick: () => setSelectedDate(shiftDateStr(selectedDate, -1)),
+								className: "p-2 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer",
+								children: /* @__PURE__ */ import_jsx_runtime.jsx(ChevronLeft, { className: "w-4 h-4" })
+							}),
+							/* @__PURE__ */ import_jsx_runtime.jsx("input", {
+								type: "date",
+								value: selectedDate,
+								onChange: (e) => {
+									if (e.target.value) setSelectedDate(e.target.value);
+								},
+								className: "px-3 py-2 rounded-lg border border-slate-300 text-sm font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+							}),
+							/* @__PURE__ */ import_jsx_runtime.jsx("button", {
+								type: "button",
+								"aria-label": "পরের দিন",
+								onClick: () => setSelectedDate(shiftDateStr(selectedDate, 1)),
+								className: "p-2 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer",
+								children: /* @__PURE__ */ import_jsx_runtime.jsx(ChevronRight, { className: "w-4 h-4" })
+							})
+						]
+					}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+						className: "flex items-center gap-3",
+						children: [/* @__PURE__ */ import_jsx_runtime.jsx("label", {
+							className: "text-xs font-medium text-slate-600 whitespace-nowrap",
+							children: "মাস পরিবর্তন:"
+						}), /* @__PURE__ */ import_jsx_runtime.jsx("input", {
+							type: "month",
+							value: selectedMonth,
+							onChange: (e) => handleMonthChange(e.target.value),
+							className: "px-3 py-2 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+						})]
+					})]
+				}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", { children: [
+					/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+						className: "flex items-center justify-between mb-2",
+						children: [/* @__PURE__ */ import_jsx_runtime.jsxs("p", {
+							className: "text-xs font-medium text-slate-600 flex items-center gap-1.5",
+							children: [/* @__PURE__ */ import_jsx_runtime.jsx(CalendarDays, { className: "w-4 h-4 text-emerald-700" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "যেকোনো তারিখে চাপ দিয়ে সেদিনের রোগী দেখুন" })]
+						}), /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+							className: "text-xs text-slate-500 tabular-nums",
+							children: loadingMonth ? "হিসাব হচ্ছে..." : `এ মাসে মোট ভিজিট: ${formatNumberBn(totalMonthVisits)} টি`
+						})]
+					}),
+					/* @__PURE__ */ import_jsx_runtime.jsx("div", {
+						className: "grid grid-cols-7 gap-1 sm:gap-1.5 text-center mb-1",
+						children: BN_WEEKDAYS.map((dayName) => /* @__PURE__ */ import_jsx_runtime.jsx("div", {
+							className: "text-[11px] font-semibold text-slate-500 py-1",
+							children: dayName
+						}, dayName))
+					}),
+					/* @__PURE__ */ import_jsx_runtime.jsx("div", {
+						className: "grid grid-cols-7 gap-1 sm:gap-1.5",
+						children: calendarCells.map((cell) => {
+							if (cell.day === null) return /* @__PURE__ */ import_jsx_runtime.jsx("div", { className: "h-12 sm:h-14" }, cell.dateStr);
+							const isSelected = cell.dateStr === selectedDate;
+							const isToday = cell.dateStr === today;
+							const hasVisits = cell.count > 0;
+							return /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+								type: "button",
+								onClick: () => setSelectedDate(cell.dateStr),
+								className: `h-12 sm:h-14 rounded-lg border flex flex-col items-center justify-center transition-colors cursor-pointer ${isSelected ? "bg-emerald-700 border-emerald-700 text-white shadow-sm" : hasVisits ? "bg-emerald-50 border-emerald-200 text-emerald-900 hover:bg-emerald-100" : isToday ? "bg-sky-50 border-sky-300 text-sky-900 hover:bg-sky-100" : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50"}`,
+								children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+									className: "text-sm font-bold leading-none tabular-nums",
+									children: formatNumberBn(cell.day)
+								}), hasVisits && /* @__PURE__ */ import_jsx_runtime.jsxs("span", {
+									className: `text-[10px] font-medium mt-1 leading-none tabular-nums ${isSelected ? "text-emerald-100" : "text-emerald-700"}`,
+									children: [formatNumberBn(cell.count), " জন"]
+								})]
+							}, cell.dateStr);
+						})
+					})
+				] })]
+			}),
+			/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+				className: "grid grid-cols-3 gap-3 sm:gap-4",
+				children: [
+					/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+						className: "bg-white border border-slate-200 rounded-xl p-4 sm:p-5",
+						children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+							className: "flex items-center gap-2 text-xs text-slate-500",
+							children: [/* @__PURE__ */ import_jsx_runtime.jsx(Users, { className: "w-4 h-4 text-emerald-700 shrink-0" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", {
+								className: "truncate",
+								children: "মোট রোগী"
+							})]
+						}), /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+							className: "text-xl sm:text-2xl font-bold text-slate-900 tabular-nums mt-1.5",
+							children: formatNumberBn(summary.uniquePatients)
+						})]
+					}),
+					/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+						className: "bg-white border border-slate-200 rounded-xl p-4 sm:p-5",
+						children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+							className: "flex items-center gap-2 text-xs text-slate-500",
+							children: [/* @__PURE__ */ import_jsx_runtime.jsx(Stethoscope, { className: "w-4 h-4 text-sky-700 shrink-0" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", {
+								className: "truncate",
+								children: "মোট পরামর্শ"
+							})]
+						}), /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+							className: "text-xl sm:text-2xl font-bold text-slate-900 tabular-nums mt-1.5",
+							children: formatNumberBn(summary.totalVisits)
+						})]
+					}),
+					/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+						className: "bg-white border border-slate-200 rounded-xl p-4 sm:p-5",
+						children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+							className: "flex items-center gap-2 text-xs text-slate-500",
+							children: [/* @__PURE__ */ import_jsx_runtime.jsx(Wallet, { className: "w-4 h-4 text-emerald-700 shrink-0" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", {
+								className: "truncate",
+								children: "মোট ফি"
+							})]
+						}), /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+							className: "text-xl sm:text-2xl font-bold text-emerald-700 tabular-nums mt-1.5",
+							children: formatBDT(summary.totalFees)
+						})]
+					})
+				]
+			}),
+			/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+				className: "bg-white border border-slate-200 rounded-xl p-4 sm:p-6",
+				children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+					className: "flex flex-wrap items-center justify-between gap-2 pb-4 mb-4 border-b border-slate-100",
+					children: [/* @__PURE__ */ import_jsx_runtime.jsxs("h3", {
+						className: "text-base font-bold text-slate-900",
+						children: [formatDateBn(selectedDate), " — দেখা রোগীর তালিকা"]
+					}), /* @__PURE__ */ import_jsx_runtime.jsxs("span", {
+						className: "text-xs font-medium text-slate-500 tabular-nums",
+						children: [
+							"মোট: ",
+							formatNumberBn(visits.length),
+							" জন"
+						]
+					})]
+				}), loadingDay ? /* @__PURE__ */ import_jsx_runtime.jsx(LoadingRows, {
+					cols: 4,
+					rows: 3
+				}) : visits.length === 0 ? /* @__PURE__ */ import_jsx_runtime.jsx(EmptyState, {
+					title: "এই তারিখে কোনো রোগী দেখার রেকর্ড নেই",
+					description: `${formatDateBn(selectedDate)} তারিখে কোনো পরামর্শ সংরক্ষিত হয়নি। উপরের ক্যালেন্ডার থেকে সবুজ রঙের তারিখ নির্বাচন করুন।`
+				}) : /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ import_jsx_runtime.jsx("div", {
+					className: "md:hidden divide-y divide-slate-100",
+					children: visits.map((v, idx) => /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+						className: "py-4 space-y-2",
+						children: [
+							/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+								className: "flex items-start justify-between gap-3",
+								children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+									className: "min-w-0",
+									children: [/* @__PURE__ */ import_jsx_runtime.jsxs("p", {
+										className: "text-sm font-bold text-slate-900",
+										children: [
+											formatNumberBn(idx + 1),
+											". ",
+											v.patientName
+										]
+									}), /* @__PURE__ */ import_jsx_runtime.jsxs("p", {
+										className: "text-xs text-slate-500 mt-0.5 tabular-nums",
+										children: [
+											v.patientCode,
+											" · ",
+											formatNumberBn(v.ageAtConsultation),
+											" বছর",
+											v.patientMobile ? ` · ${v.patientMobile}` : ""
+										]
+									})]
+								}), /* @__PURE__ */ import_jsx_runtime.jsx("span", {
+									className: "text-sm font-bold text-emerald-700 tabular-nums shrink-0",
+									children: formatBDT(v.consultationFee)
+								})]
+							}),
+							(v.diagnosis || v.chiefComplaints) && /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+								className: "text-xs text-slate-700 bg-slate-50 border border-slate-100 rounded-lg px-3 py-2",
+								children: v.diagnosis ? /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [
+									/* @__PURE__ */ import_jsx_runtime.jsx("strong", { children: "রোগ নির্ণয়:" }),
+									" ",
+									v.diagnosis
+								] }) : /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [
+									/* @__PURE__ */ import_jsx_runtime.jsx("strong", { children: "সমস্যা:" }),
+									" ",
+									v.chiefComplaints
+								] })
+							}),
+							/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+								className: "flex items-center justify-between pt-1",
+								children: [/* @__PURE__ */ import_jsx_runtime.jsxs("span", {
+									className: "text-xs text-slate-500 inline-flex items-center gap-1",
+									children: [/* @__PURE__ */ import_jsx_runtime.jsx(Clock, { className: "w-3.5 h-3.5" }), formatTimeBn(v.consultationDate)]
+								}), /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+									type: "button",
+									onClick: () => onOpenPatient(v.patientId),
+									className: "text-xs font-semibold text-emerald-700 hover:underline inline-flex items-center gap-1 cursor-pointer",
+									children: [/* @__PURE__ */ import_jsx_runtime.jsx(History, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "ইতিহাস দেখুন" })]
+								})]
+							})
+						]
+					}, v.id))
+				}), /* @__PURE__ */ import_jsx_runtime.jsx("div", {
+					className: "hidden md:block overflow-x-auto",
+					children: /* @__PURE__ */ import_jsx_runtime.jsxs("table", {
+						className: "w-full text-sm",
+						children: [/* @__PURE__ */ import_jsx_runtime.jsx("thead", { children: /* @__PURE__ */ import_jsx_runtime.jsxs("tr", {
+							className: "border-b border-slate-200 text-left text-xs font-semibold text-slate-500",
+							children: [
+								/* @__PURE__ */ import_jsx_runtime.jsx("th", {
+									className: "py-2.5 pr-3",
+									children: "#"
+								}),
+								/* @__PURE__ */ import_jsx_runtime.jsx("th", {
+									className: "py-2.5 pr-4",
+									children: "সময়"
+								}),
+								/* @__PURE__ */ import_jsx_runtime.jsx("th", {
+									className: "py-2.5 pr-4",
+									children: "রোগীর নাম ও আইডি"
+								}),
+								/* @__PURE__ */ import_jsx_runtime.jsx("th", {
+									className: "py-2.5 pr-4",
+									children: "মোবাইল"
+								}),
+								/* @__PURE__ */ import_jsx_runtime.jsx("th", {
+									className: "py-2.5 pr-4",
+									children: "মূল সমস্যা / রোগ নির্ণয়"
+								}),
+								/* @__PURE__ */ import_jsx_runtime.jsx("th", {
+									className: "py-2.5 pr-4 text-right",
+									children: "পরামর্শ ফি"
+								}),
+								/* @__PURE__ */ import_jsx_runtime.jsx("th", {
+									className: "py-2.5 text-right",
+									children: "কার্যক্রম"
+								})
+							]
+						}) }), /* @__PURE__ */ import_jsx_runtime.jsx("tbody", {
+							className: "divide-y divide-slate-100",
+							children: visits.map((v, idx) => /* @__PURE__ */ import_jsx_runtime.jsxs("tr", {
+								className: "hover:bg-slate-50",
+								children: [
+									/* @__PURE__ */ import_jsx_runtime.jsx("td", {
+										className: "py-3 pr-3 text-slate-500 tabular-nums",
+										children: formatNumberBn(idx + 1)
+									}),
+									/* @__PURE__ */ import_jsx_runtime.jsx("td", {
+										className: "py-3 pr-4 text-xs text-slate-600 whitespace-nowrap",
+										children: formatTimeBn(v.consultationDate)
+									}),
+									/* @__PURE__ */ import_jsx_runtime.jsxs("td", {
+										className: "py-3 pr-4",
+										children: [/* @__PURE__ */ import_jsx_runtime.jsx("p", {
+											className: "font-semibold text-slate-900",
+											children: v.patientName
+										}), /* @__PURE__ */ import_jsx_runtime.jsxs("p", {
+											className: "text-xs font-mono text-slate-500",
+											children: [
+												v.patientCode,
+												" · ",
+												formatNumberBn(v.ageAtConsultation),
+												" বছর"
+											]
+										})]
+									}),
+									/* @__PURE__ */ import_jsx_runtime.jsx("td", {
+										className: "py-3 pr-4 font-mono text-xs text-slate-700",
+										children: v.patientMobile || "—"
+									}),
+									/* @__PURE__ */ import_jsx_runtime.jsx("td", {
+										className: "py-3 pr-4 text-xs text-slate-700 max-w-xs",
+										children: v.diagnosis || v.chiefComplaints || "—"
+									}),
+									/* @__PURE__ */ import_jsx_runtime.jsx("td", {
+										className: "py-3 pr-4 text-right font-semibold text-emerald-700 tabular-nums",
+										children: formatBDT(v.consultationFee)
+									}),
+									/* @__PURE__ */ import_jsx_runtime.jsx("td", {
+										className: "py-3 text-right",
+										children: /* @__PURE__ */ import_jsx_runtime.jsx("button", {
+											type: "button",
+											onClick: () => onOpenPatient(v.patientId),
+											className: "text-xs font-semibold text-emerald-700 hover:underline cursor-pointer",
+											children: "ইতিহাস দেখুন"
+										})
+									})
+								]
+							}, v.id))
+						})]
+					})
+				})] })]
 			})
 		]
 	});
@@ -69898,6 +70587,22 @@ function BackupView({ settings, user, onSettingsUpdated, notify }) {
 	const [downloading, setDownloading] = import_react.useState(false);
 	const [pendingRestore, setPendingRestore] = import_react.useState(null);
 	const [restoring, setRestoring] = import_react.useState(false);
+	const [autoBackups, setAutoBackups] = import_react.useState([]);
+	const [loadingAuto, setLoadingAuto] = import_react.useState(false);
+	const [creatingSnap, setCreatingSnap] = import_react.useState(false);
+	const [pendingAutoRestore, setPendingAutoRestore] = import_react.useState(null);
+	const loadAutoBackups = async () => {
+		setLoadingAuto(true);
+		try {
+			const res = await apiRequest("/api/auto-backups");
+			setAutoBackups(res.items || []);
+		} catch {} finally {
+			setLoadingAuto(false);
+		}
+	};
+	import_react.useEffect(() => {
+		if (user.role === "admin") loadAutoBackups();
+	}, [user.role]);
 	if (user.role !== "admin") return /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 		className: "space-y-4",
 		children: [/* @__PURE__ */ import_jsx_runtime.jsx(SectionHeader, { title: "ব্যাকআপ ও রিস্টোর" }), /* @__PURE__ */ import_jsx_runtime.jsx(EmptyState, {
@@ -69905,6 +70610,40 @@ function BackupView({ settings, user, onSettingsUpdated, notify }) {
 			description: "ডাটাবেস ব্যাকআপ ও পুনরুদ্ধার শুধুমাত্র অ্যাডমিনিস্ট্রেটর করতে পারবেন।"
 		})]
 	});
+	const reasonLabel = (r) => {
+		if (r === "app_update") return "অ্যাপ আপডেটের অটো ব্যাকআপ";
+		if (r === "daily_auto") return "দৈনিক অটো ব্যাকআপ";
+		if (r === "auto_save") return "রিস্টোরের আগের নিরাপত্তা কপি";
+		return "তাৎক্ষণিক সংরক্ষিত ব্যাকআপ";
+	};
+	const handleSaveSnapshotNow = async () => {
+		setCreatingSnap(true);
+		try {
+			await apiRequest("/api/auto-backups", { method: "POST" });
+			notify("success", "বর্তমান সব তথ্যের একটি নিরাপদ ব্যাকআপ স্বয়ংক্রিয়ভাবে সংরক্ষণ হয়েছে।");
+			await loadAutoBackups();
+			onSettingsUpdated(await apiRequest("/api/settings"));
+		} catch (err) {
+			notify("error", err.message);
+		} finally {
+			setCreatingSnap(false);
+		}
+	};
+	const confirmAutoRestore = async () => {
+		if (!pendingAutoRestore) return;
+		setRestoring(true);
+		try {
+			await apiRequest(`/api/auto-backups/${encodeURIComponent(pendingAutoRestore)}/restore`, { method: "POST" });
+			notify("success", "স্বয়ংক্রিয় ব্যাকআপ থেকে সব তথ্য সফলভাবে ফিরিয়ে আনা হয়েছে।");
+			setPendingAutoRestore(null);
+			await loadAutoBackups();
+			onSettingsUpdated(await apiRequest("/api/settings"));
+		} catch (err) {
+			notify("error", err.message);
+		} finally {
+			setRestoring(false);
+		}
+	};
 	const handleBackup = async () => {
 		setDownloading(true);
 		try {
@@ -69914,7 +70653,7 @@ function BackupView({ settings, user, onSettingsUpdated, notify }) {
 				...settings,
 				lastBackupAt: backup.exportedAt
 			});
-			notify("success", "সম্পূর্ণ ডাটাবেস ব্যাকআপ সফলভাবে ডাউনলোড হয়েছে।");
+			notify("success", "সম্পূর্ণ ব্যাকআপ ফাইল সফলভাবে সেভ হয়েছে।");
 		} catch (err) {
 			notify("error", err.message);
 		} finally {
@@ -69933,7 +70672,7 @@ function BackupView({ settings, user, onSettingsUpdated, notify }) {
 			}
 			setPendingRestore(parsed);
 		} catch {
-			notify("error", "ব্যাকআপ ফাইলটি পড়া যায়নি। সঠিক JSON ফাইল নির্বাচন করুন।");
+			notify("error", "ব্যাকআপ ফাইলটি পড়া যায়নি। সঠিক ব্যাকআপ ফাইল নির্বাচন করুন।");
 		} finally {
 			e.target.value = "";
 		}
@@ -69948,6 +70687,7 @@ function BackupView({ settings, user, onSettingsUpdated, notify }) {
 			});
 			notify("success", "ব্যাকআপ থেকে ডাটাবেস সফলভাবে পুনরুদ্ধার হয়েছে।");
 			setPendingRestore(null);
+			await loadAutoBackups();
 			onSettingsUpdated(await apiRequest("/api/settings"));
 		} catch (err) {
 			notify("error", err.message);
@@ -69960,16 +70700,77 @@ function BackupView({ settings, user, onSettingsUpdated, notify }) {
 		children: [
 			/* @__PURE__ */ import_jsx_runtime.jsx(SectionHeader, {
 				title: "ব্যাকআপ ও রিস্টোর",
-				subtitle: "সম্পূর্ণ ডাটাবেসের নিরাপদ কপি ডাউনলোড এবং প্রয়োজনে পুনরুদ্ধার"
+				subtitle: "অ্যাপ আপডেট ও দৈনিক কাজকর্মের তথ্য স্বয়ংক্রিয়ভাবে নিরাপদ থাকে"
 			}),
 			/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-				className: "bg-sky-50 border border-sky-200 rounded-xl p-5 text-sm text-sky-950 space-y-2",
+				className: "bg-emerald-50 border border-emerald-200 rounded-xl p-5 text-sm text-emerald-950 space-y-2",
 				children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 					className: "flex items-center gap-2 font-semibold",
-					children: [/* @__PURE__ */ import_jsx_runtime.jsx(Database, { className: "w-4 h-4 text-sky-700" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "বর্তমান ডাটাবেস সংরক্ষণ ব্যবস্থা" })]
+					children: [/* @__PURE__ */ import_jsx_runtime.jsx(Database, { className: "w-4 h-4 text-emerald-700" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "অটোমেটিক ব্যাকআপ চালু আছে" })]
 				}), /* @__PURE__ */ import_jsx_runtime.jsx("p", {
-					className: "text-xs leading-relaxed text-sky-900",
-					children: "Firebase সেটআপ বাদ দেওয়া হয়েছে, তাই বর্তমানে সকল তথ্য সার্ভারের সুরক্ষিত লোকাল ডাটাবেসে সংরক্ষিত থাকে। তথ্য সুরক্ষার জন্য নিয়মিত নিচে থেকে সম্পূর্ণ JSON ব্যাকআপ ডাউনলোড করে নিরাপদ স্থানে সংরক্ষণ করুন।"
+					className: "text-xs leading-relaxed text-emerald-900",
+					children: "আপনাকে নিজে কিছু ডাউনলোড করতে হবে না। প্রতিদিন তথ্য পরিবর্তন হলে এবং অ্যাপ আপডেট হওয়ার সময় অ্যাপ নিজে থেকেই একটি নিরাপদ ব্যাকআপ কপি (সর্বশেষ ১০টি) সংরক্ষণ করে রাখে। নিচের তালিকা থেকে যেকোনো সময় এক ক্লিকে আগের অবস্থায় ফিরে যেতে পারবেন।"
+				})]
+			}),
+			/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+				className: "bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4",
+				children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+					className: "flex flex-wrap items-center justify-between gap-3",
+					children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", { children: [/* @__PURE__ */ import_jsx_runtime.jsx("h3", {
+						className: "text-base font-bold text-slate-900",
+						children: "স্বয়ংক্রিয় ব্যাকআপ তালিকা"
+					}), /* @__PURE__ */ import_jsx_runtime.jsxs("p", {
+						className: "text-xs text-slate-500 mt-0.5",
+						children: [
+							"সর্বশেষ ব্যাকআপ:",
+							" ",
+							/* @__PURE__ */ import_jsx_runtime.jsx("strong", {
+								className: "text-slate-800",
+								children: settings.lastBackupAt ? formatDateTimeBn(settings.lastBackupAt) : "তথ্য যোগ হলেই শুরু হবে"
+							})
+						]
+					})] }), /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+						type: "button",
+						disabled: creatingSnap,
+						onClick: handleSaveSnapshotNow,
+						className: btnPrimaryCls,
+						children: [/* @__PURE__ */ import_jsx_runtime.jsx(Database, { className: "w-4 h-4" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: creatingSnap ? "সংরক্ষণ হচ্ছে..." : "এখনই ব্যাকআপ রাখুন" })]
+					})]
+				}), loadingAuto ? /* @__PURE__ */ import_jsx_runtime.jsx(LoadingRows, {
+					cols: 3,
+					rows: 2
+				}) : autoBackups.length === 0 ? /* @__PURE__ */ import_jsx_runtime.jsx("p", {
+					className: "text-sm text-slate-500 py-4 text-center bg-slate-50 rounded-lg border border-slate-100",
+					children: "এখনো কোনো স্বয়ংক্রিয় ব্যাকআপ তৈরি হয়নি। রোগী বা বিক্রয়ের তথ্য যোগ করলেই অ্যাপ নিজে থেকে ব্যাকআপ রাখতে শুরু করবে।"
+				}) : /* @__PURE__ */ import_jsx_runtime.jsx("ul", {
+					className: "divide-y divide-slate-100 border border-slate-100 rounded-lg overflow-hidden",
+					children: autoBackups.map((snap) => /* @__PURE__ */ import_jsx_runtime.jsxs("li", {
+						className: "p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50",
+						children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+							className: "space-y-1",
+							children: [/* @__PURE__ */ import_jsx_runtime.jsx("p", {
+								className: "text-sm font-semibold text-slate-900",
+								children: reasonLabel(snap.reason)
+							}), /* @__PURE__ */ import_jsx_runtime.jsxs("p", {
+								className: "text-xs text-slate-500 tabular-nums",
+								children: [
+									formatDateTimeBn(snap.createdAt),
+									" · রোগী: ",
+									formatNumberBn(snap.recordSummary?.patients || 0),
+									" · পরামর্শ: ",
+									formatNumberBn(snap.recordSummary?.consultations || 0),
+									" · বিক্রয়: ",
+									formatNumberBn(snap.recordSummary?.sales || 0)
+								]
+							})]
+						}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
+							type: "button",
+							disabled: restoring,
+							onClick: () => setPendingAutoRestore(snap.id),
+							className: btnSecondaryCls,
+							children: "ফিরিয়ে আনুন"
+						})]
+					}, snap.id))
 				})]
 			}),
 			/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
@@ -69979,29 +70780,18 @@ function BackupView({ settings, user, onSettingsUpdated, notify }) {
 					children: [
 						/* @__PURE__ */ import_jsx_runtime.jsx("h3", {
 							className: "text-base font-bold text-slate-900",
-							children: "সম্পূর্ণ ডাটাবেস ব্যাকআপ"
+							children: "ফোনে আলাদা কপি রাখুন (ঐচ্ছিক)"
 						}),
 						/* @__PURE__ */ import_jsx_runtime.jsx("p", {
 							className: "text-sm text-slate-600",
-							children: "রোগী, পরামর্শ ইতিহাস, প্রেসক্রিপশন, ওষুধের স্টক, বিক্রয়, ক্রয় ও হিসাব — সবকিছুর একটি JSON ব্যাকআপ ফাইল ডাউনলোড করুন।"
-						}),
-						/* @__PURE__ */ import_jsx_runtime.jsxs("p", {
-							className: "text-xs text-slate-500",
-							children: [
-								"সর্বশেষ সফল ব্যাকআপ:",
-								" ",
-								/* @__PURE__ */ import_jsx_runtime.jsx("strong", {
-									className: "text-slate-800",
-									children: settings.lastBackupAt ? formatDateTimeBn(settings.lastBackupAt) : "এখনও ব্যাকআপ নেওয়া হয়নি"
-								})
-							]
+							children: "ভবিষ্যতে নতুন ফোনে অ্যাপ নিলে বা ভুলবশত অ্যাপ Uninstall করলে কাজে লাগানোর জন্য একটি আলাদা ব্যাকআপ ফাইল সেভ করে রাখতে পারেন।"
 						}),
 						/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
 							type: "button",
 							disabled: downloading,
 							onClick: handleBackup,
-							className: btnPrimaryCls,
-							children: [/* @__PURE__ */ import_jsx_runtime.jsx(Download, { className: "w-4 h-4" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: downloading ? "তৈরি হচ্ছে..." : "ব্যাকআপ ডাউনলোড করুন" })]
+							className: btnSecondaryCls,
+							children: [/* @__PURE__ */ import_jsx_runtime.jsx(Download, { className: "w-4 h-4" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: downloading ? "তৈরি হচ্ছে..." : "ব্যাকআপ ফাইল ডাউনলোড করুন" })]
 						})
 					]
 				}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
@@ -70009,11 +70799,11 @@ function BackupView({ settings, user, onSettingsUpdated, notify }) {
 					children: [
 						/* @__PURE__ */ import_jsx_runtime.jsx("h3", {
 							className: "text-base font-bold text-slate-900",
-							children: "ব্যাকআপ পুনরুদ্ধার (Restore)"
+							children: "ফাইল থেকে পুনরুদ্ধার (ঐচ্ছিক)"
 						}),
 						/* @__PURE__ */ import_jsx_runtime.jsx("p", {
 							className: "text-sm text-slate-600",
-							children: "পূর্বে সংরক্ষিত JSON ব্যাকআপ ফাইল আপলোড করে ডাটাবেস পুনরুদ্ধার করুন। বর্তমান ডেটা প্রতিস্থাপিত হবে।"
+							children: "আগে ডাউনলোড করে রাখা ব্যাকআপ ফাইল থাকলে সেটি এখান থেকে বেছে নিয়ে সব তথ্য ফিরিয়ে আনুন।"
 						}),
 						/* @__PURE__ */ import_jsx_runtime.jsxs("label", {
 							className: `${btnSecondaryCls} cursor-pointer inline-flex`,
@@ -70030,6 +70820,15 @@ function BackupView({ settings, user, onSettingsUpdated, notify }) {
 						})
 					]
 				})]
+			}),
+			/* @__PURE__ */ import_jsx_runtime.jsx(ConfirmModal, {
+				open: Boolean(pendingAutoRestore),
+				title: "স্বয়ংক্রিয় ব্যাকআপ পুনরুদ্ধার নিশ্চিত করুন",
+				message: "আপনি কি নির্বাচিত স্বয়ংক্রিয় ব্যাকআপের তথ্য ফিরিয়ে আনতে চান? (নিরাপত্তার জন্য বর্তমান তথ্যেরও একটি কপি আগে সংরক্ষণ করে রাখা হবে।)",
+				confirmLabel: restoring ? "ফিরিয়ে আনা হচ্ছে..." : "হ্যাঁ, ফিরিয়ে আনুন",
+				danger: true,
+				onConfirm: confirmAutoRestore,
+				onCancel: () => setPendingAutoRestore(null)
 			}),
 			/* @__PURE__ */ import_jsx_runtime.jsx(ConfirmModal, {
 				open: Boolean(pendingRestore),
@@ -70593,6 +71392,12 @@ var NAV_ITEMS = [
 		group: "main"
 	},
 	{
+		id: "daily-visits",
+		label: "তারিখ অনুযায়ী রোগী",
+		icon: CalendarDays,
+		group: "main"
+	},
+	{
 		id: "new-consultation",
 		label: "নতুন পরামর্শ",
 		icon: Stethoscope,
@@ -70672,7 +71477,7 @@ function App() {
 	const [needsSetup, setNeedsSetup] = import_react.useState(false);
 	const [chamberMeta, setChamberMeta] = import_react.useState({
 		nameBn: "জনসেবা মেডিকেল হল",
-		nameEn: "Janseba Medical Hall"
+		nameEn: "Jonoseba Medical Hall"
 	});
 	const [user, setUser] = import_react.useState(null);
 	const [settings, setSettings] = import_react.useState(null);
@@ -71116,6 +71921,10 @@ function App() {
 									setPrintRx(rx);
 									setSection("prescriptions");
 								},
+								notify
+							}),
+							section === "daily-visits" && /* @__PURE__ */ import_jsx_runtime.jsx(DailyVisitsView, {
+								onOpenPatient: openPatientHistory,
 								notify
 							}),
 							section === "new-consultation" && /* @__PURE__ */ import_jsx_runtime.jsx(NewConsultationView, {

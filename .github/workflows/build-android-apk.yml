@@ -8,13 +8,14 @@ on:
   workflow_dispatch:
     inputs:
       build_type:
-        description: "Build type (debug or release)"
+        description: "Build type (auto uses signed release when keystore secrets exist)"
         required: true
-        default: "debug"
+        default: "auto"
         type: choice
         options:
-          - debug
+          - auto
           - release
+          - debug
 
 jobs:
   build-apk:
@@ -45,12 +46,44 @@ jobs:
             exit 1
           fi
 
+      - name: Check signing mode
+        id: signing
+        env:
+          REQUESTED_TYPE: ${{ github.event.inputs.build_type || 'auto' }}
+          KEYSTORE_B64: ${{ secrets.JANSEBA_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.JANSEBA_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.JANSEBA_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.JANSEBA_KEY_PASSWORD }}
+        run: |
+          HAS_ALL="false"
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            HAS_ALL="true"
+          fi
+
+          if [ "$REQUESTED_TYPE" = "release" ]; then
+            if [ "$HAS_ALL" != "true" ]; then
+              echo "::error::Missing one or more required Release Keystore secrets: JANSEBA_KEYSTORE_BASE64, JANSEBA_KEYSTORE_PASSWORD, JANSEBA_KEY_ALIAS, JANSEBA_KEY_PASSWORD. See RELEASE_KEYSTORE_SETUP.md."
+              exit 1
+            fi
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+          elif [ "$REQUESTED_TYPE" = "debug" ]; then
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+          else
+            if [ "$HAS_ALL" = "true" ]; then
+              echo "mode=release" >> "$GITHUB_OUTPUT"
+            else
+              echo "::warning::Release keystore secrets are not fully configured yet — falling back to Debug APK. Add the 4 secrets (see RELEASE_KEYSTORE_SETUP.md) for permanent signed Release updates."
+              echo "mode=debug" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
       - name: Install npm dependencies
         run: npm install --legacy-peer-deps
 
       - name: Build web assets and sync Android project
         env:
           VITE_API_BASE_URL: ${{ secrets.VITE_API_BASE_URL || vars.VITE_API_BASE_URL }}
+          VITE_OFFLINE_MODE: ${{ vars.VITE_OFFLINE_MODE }}
         run: |
           npm run build
           npx cap sync android
@@ -60,29 +93,35 @@ jobs:
         run: chmod +x gradlew
 
       - name: Build Debug APK
-        if: ${{ github.event_name == 'push' || github.event.inputs.build_type == 'debug' }}
+        if: ${{ steps.signing.outputs.mode == 'debug' }}
         working-directory: android
         run: ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Upload Debug APK artifact
-        if: ${{ github.event_name == 'push' || github.event.inputs.build_type == 'debug' }}
+        if: ${{ steps.signing.outputs.mode == 'debug' }}
         uses: actions/upload-artifact@v4
         with:
-          name: janseba-medical-hall-debug-apk
+          name: jonoseba-medical-hall-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30
 
-      - name: Decode Release Keystore (optional)
-        if: ${{ github.event.inputs.build_type == 'release' }}
+      - name: Decode and validate Release Keystore
+        if: ${{ steps.signing.outputs.mode == 'release' }}
         env:
           KEYSTORE_B64: ${{ secrets.JANSEBA_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.JANSEBA_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.JANSEBA_KEY_ALIAS }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 --decode > android/release.keystore
+          printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > android/release.keystore
+          if [ ! -s "android/release.keystore" ]; then
+            echo "::error::Decoded android/release.keystore is empty. Please double-check JANSEBA_KEYSTORE_BASE64."
+            exit 1
           fi
+          keytool -list -keystore android/release.keystore -storepass:env KEYSTORE_PASS -alias "$KEY_ALIAS" > /dev/null
+          echo "Release keystore validated successfully for alias."
 
-      - name: Build Release APK
-        if: ${{ github.event.inputs.build_type == 'release' }}
+      - name: Build Signed Release APK
+        if: ${{ steps.signing.outputs.mode == 'release' }}
         working-directory: android
         env:
           JANSEBA_KEYSTORE_PATH: ${{ github.workspace }}/android/release.keystore
@@ -91,10 +130,24 @@ jobs:
           JANSEBA_KEY_PASSWORD: ${{ secrets.JANSEBA_KEY_PASSWORD }}
         run: ./gradlew assembleRelease --no-daemon --stacktrace
 
-      - name: Upload Release APK artifact
-        if: ${{ github.event.inputs.build_type == 'release' }}
+      - name: Verify Signed Release APK
+        if: ${{ steps.signing.outputs.mode == 'release' }}
+        run: |
+          APK_PATH="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "::error::Expected signed APK at $APK_PATH was not produced. Check Gradle signing configuration."
+            exit 1
+          fi
+          echo "Signed release APK ready: $APK_PATH"
+
+      - name: Upload Signed Release APK artifact
+        if: ${{ steps.signing.outputs.mode == 'release' }}
         uses: actions/upload-artifact@v4
         with:
-          name: janseba-medical-hall-release-apk
-          path: android/app/build/outputs/apk/release/*.apk
+          name: jonoseba-medical-hall-release-apk
+          path: android/app/build/outputs/apk/release/app-release.apk
           retention-days: 30
+
+      - name: Remove temporary Release Keystore
+        if: ${{ always() }}
+        run: rm -f android/release.keystore

@@ -17,6 +17,7 @@ import {
   ShoppingCart,
   AlertTriangle,
   CalendarClock,
+  CalendarDays,
   ArrowRight,
   PackageOpen,
 } from 'lucide-react';
@@ -107,6 +108,10 @@ export default function DashboardView({
             <button type="button" onClick={() => onNavigate('new-consultation')} className={btnPrimaryCls}>
               <Stethoscope className="w-4 h-4" />
               <span>নতুন পরামর্শ</span>
+            </button>
+            <button type="button" onClick={() => onNavigate('daily-visits')} className={btnSecondaryCls}>
+              <CalendarDays className="w-4 h-4" />
+              <span>তারিখ অনুযায়ী রোগী</span>
             </button>
             <button type="button" onClick={() => onNavigate('sales')} className={btnSecondaryCls}>
               <ShoppingCart className="w-4 h-4" />

@@ -312,6 +312,45 @@ export function BackupView({
   const [pendingRestore, setPendingRestore] = useState<Record<string, unknown> | null>(null);
   const [restoring, setRestoring] = useState(false);
 
+  const [autoBackups, setAutoBackups] = useState<
+    Array<{
+      id: string;
+      createdAt: string;
+      reason: 'app_update' | 'auto_save' | 'daily_auto' | 'manual';
+      appVersion: string;
+      recordSummary: {
+        patients: number;
+        consultations: number;
+        prescriptions: number;
+        sales: number;
+        medicines: number;
+      };
+    }>
+  >([]);
+  const [loadingAuto, setLoadingAuto] = useState(false);
+  const [creatingSnap, setCreatingSnap] = useState(false);
+  const [pendingAutoRestore, setPendingAutoRestore] = useState<string | null>(null);
+
+  const loadAutoBackups = async () => {
+    setLoadingAuto(true);
+    try {
+      const res = await apiRequest<{
+        items: typeof autoBackups;
+      }>('/api/auto-backups');
+      setAutoBackups(res.items || []);
+    } catch {
+      // Non-fatal
+    } finally {
+      setLoadingAuto(false);
+    }
+  };
+
+  useEffect(() => {
+    if (user.role === 'admin') {
+      loadAutoBackups();
+    }
+  }, [user.role]);
+
   if (user.role !== 'admin') {
     return (
       <div className="space-y-4">
@@ -324,13 +363,54 @@ export function BackupView({
     );
   }
 
+  const reasonLabel = (r: string) => {
+    if (r === 'app_update') return 'অ্যাপ আপডেটের অটো ব্যাকআপ';
+    if (r === 'daily_auto') return 'দৈনিক অটো ব্যাকআপ';
+    if (r === 'auto_save') return 'রিস্টোরের আগের নিরাপত্তা কপি';
+    return 'তাৎক্ষণিক সংরক্ষিত ব্যাকআপ';
+  };
+
+  const handleSaveSnapshotNow = async () => {
+    setCreatingSnap(true);
+    try {
+      await apiRequest('/api/auto-backups', { method: 'POST' });
+      notify('success', 'বর্তমান সব তথ্যের একটি নিরাপদ ব্যাকআপ স্বয়ংক্রিয়ভাবে সংরক্ষণ হয়েছে।');
+      await loadAutoBackups();
+      const updated = await apiRequest<ChamberSettings>('/api/settings');
+      onSettingsUpdated(updated);
+    } catch (err) {
+      notify('error', (err as Error).message);
+    } finally {
+      setCreatingSnap(false);
+    }
+  };
+
+  const confirmAutoRestore = async () => {
+    if (!pendingAutoRestore) return;
+    setRestoring(true);
+    try {
+      await apiRequest(`/api/auto-backups/${encodeURIComponent(pendingAutoRestore)}/restore`, {
+        method: 'POST',
+      });
+      notify('success', 'স্বয়ংক্রিয় ব্যাকআপ থেকে সব তথ্য সফলভাবে ফিরিয়ে আনা হয়েছে।');
+      setPendingAutoRestore(null);
+      await loadAutoBackups();
+      const updated = await apiRequest<ChamberSettings>('/api/settings');
+      onSettingsUpdated(updated);
+    } catch (err) {
+      notify('error', (err as Error).message);
+    } finally {
+      setRestoring(false);
+    }
+  };
+
   const handleBackup = async () => {
     setDownloading(true);
     try {
       const backup = await apiRequest<{ exportedAt: string }>('/api/backup');
       exportJsonFile(`janseba_backup_${todayInputValue()}.json`, backup);
       onSettingsUpdated({ ...settings, lastBackupAt: backup.exportedAt });
-      notify('success', 'সম্পূর্ণ ডাটাবেস ব্যাকআপ সফলভাবে ডাউনলোড হয়েছে।');
+      notify('success', 'সম্পূর্ণ ব্যাকআপ ফাইল সফলভাবে সেভ হয়েছে।');
     } catch (err) {
       notify('error', (err as Error).message);
     } finally {
@@ -350,7 +430,7 @@ export function BackupView({
       }
       setPendingRestore(parsed);
     } catch {
-      notify('error', 'ব্যাকআপ ফাইলটি পড়া যায়নি। সঠিক JSON ফাইল নির্বাচন করুন।');
+      notify('error', 'ব্যাকআপ ফাইলটি পড়া যায়নি। সঠিক ব্যাকআপ ফাইল নির্বাচন করুন।');
     } finally {
       e.target.value = '';
     }
@@ -366,6 +446,7 @@ export function BackupView({
       });
       notify('success', 'ব্যাকআপ থেকে ডাটাবেস সফলভাবে পুনরুদ্ধার হয়েছে।');
       setPendingRestore(null);
+      await loadAutoBackups();
       const updated = await apiRequest<ChamberSettings>('/api/settings');
       onSettingsUpdated(updated);
     } catch (err) {
@@ -379,41 +460,94 @@ export function BackupView({
     <div className="space-y-6 max-w-4xl">
       <SectionHeader
         title="ব্যাকআপ ও রিস্টোর"
-        subtitle="সম্পূর্ণ ডাটাবেসের নিরাপদ কপি ডাউনলোড এবং প্রয়োজনে পুনরুদ্ধার"
+        subtitle="অ্যাপ আপডেট ও দৈনিক কাজকর্মের তথ্য স্বয়ংক্রিয়ভাবে নিরাপদ থাকে"
       />
 
-      <div className="bg-sky-50 border border-sky-200 rounded-xl p-5 text-sm text-sky-950 space-y-2">
+      <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-5 text-sm text-emerald-950 space-y-2">
         <div className="flex items-center gap-2 font-semibold">
-          <Database className="w-4 h-4 text-sky-700" />
-          <span>বর্তমান ডাটাবেস সংরক্ষণ ব্যবস্থা</span>
+          <Database className="w-4 h-4 text-emerald-700" />
+          <span>অটোমেটিক ব্যাকআপ চালু আছে</span>
         </div>
-        <p className="text-xs leading-relaxed text-sky-900">
-          Firebase সেটআপ বাদ দেওয়া হয়েছে, তাই বর্তমানে সকল তথ্য সার্ভারের সুরক্ষিত লোকাল ডাটাবেসে সংরক্ষিত থাকে। তথ্য সুরক্ষার জন্য নিয়মিত নিচে থেকে সম্পূর্ণ JSON ব্যাকআপ ডাউনলোড করে নিরাপদ স্থানে সংরক্ষণ করুন।
+        <p className="text-xs leading-relaxed text-emerald-900">
+          আপনাকে নিজে কিছু ডাউনলোড করতে হবে না। প্রতিদিন তথ্য পরিবর্তন হলে এবং অ্যাপ আপডেট হওয়ার সময় অ্যাপ নিজে থেকেই একটি নিরাপদ ব্যাকআপ কপি (সর্বশেষ ১০টি) সংরক্ষণ করে রাখে। নিচের তালিকা থেকে যেকোনো সময় এক ক্লিকে আগের অবস্থায় ফিরে যেতে পারবেন।
         </p>
       </div>
 
+      {/* Automatic Backups List */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-base font-bold text-slate-900">স্বয়ংক্রিয় ব্যাকআপ তালিকা</h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              সর্বশেষ ব্যাকআপ:{' '}
+              <strong className="text-slate-800">
+                {settings.lastBackupAt ? formatDateTimeBn(settings.lastBackupAt) : 'তথ্য যোগ হলেই শুরু হবে'}
+              </strong>
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={creatingSnap}
+            onClick={handleSaveSnapshotNow}
+            className={btnPrimaryCls}
+          >
+            <Database className="w-4 h-4" />
+            <span>{creatingSnap ? 'সংরক্ষণ হচ্ছে...' : 'এখনই ব্যাকআপ রাখুন'}</span>
+          </button>
+        </div>
+
+        {loadingAuto ? (
+          <LoadingRows cols={3} rows={2} />
+        ) : autoBackups.length === 0 ? (
+          <p className="text-sm text-slate-500 py-4 text-center bg-slate-50 rounded-lg border border-slate-100">
+            এখনো কোনো স্বয়ংক্রিয় ব্যাকআপ তৈরি হয়নি। রোগী বা বিক্রয়ের তথ্য যোগ করলেই অ্যাপ নিজে থেকে ব্যাকআপ রাখতে শুরু করবে।
+          </p>
+        ) : (
+          <ul className="divide-y divide-slate-100 border border-slate-100 rounded-lg overflow-hidden">
+            {autoBackups.map((snap) => (
+              <li
+                key={snap.id}
+                className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50"
+              >
+                <div className="space-y-1">
+                  <p className="text-sm font-semibold text-slate-900">
+                    {reasonLabel(snap.reason)}
+                  </p>
+                  <p className="text-xs text-slate-500 tabular-nums">
+                    {formatDateTimeBn(snap.createdAt)} · রোগী: {formatNumberBn(snap.recordSummary?.patients || 0)} · পরামর্শ: {formatNumberBn(snap.recordSummary?.consultations || 0)} · বিক্রয়: {formatNumberBn(snap.recordSummary?.sales || 0)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={restoring}
+                  onClick={() => setPendingAutoRestore(snap.id)}
+                  className={btnSecondaryCls}
+                >
+                  ফিরিয়ে আনুন
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      {/* Optional extra external copy */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-          <h3 className="text-base font-bold text-slate-900">সম্পূর্ণ ডাটাবেস ব্যাকআপ</h3>
+          <h3 className="text-base font-bold text-slate-900">ফোনে আলাদা কপি রাখুন (ঐচ্ছিক)</h3>
           <p className="text-sm text-slate-600">
-            রোগী, পরামর্শ ইতিহাস, প্রেসক্রিপশন, ওষুধের স্টক, বিক্রয়, ক্রয় ও হিসাব — সবকিছুর একটি JSON ব্যাকআপ ফাইল ডাউনলোড করুন।
+            ভবিষ্যতে নতুন ফোনে অ্যাপ নিলে বা ভুলবশত অ্যাপ Uninstall করলে কাজে লাগানোর জন্য একটি আলাদা ব্যাকআপ ফাইল সেভ করে রাখতে পারেন।
           </p>
-          <p className="text-xs text-slate-500">
-            সর্বশেষ সফল ব্যাকআপ:{' '}
-            <strong className="text-slate-800">
-              {settings.lastBackupAt ? formatDateTimeBn(settings.lastBackupAt) : 'এখনও ব্যাকআপ নেওয়া হয়নি'}
-            </strong>
-          </p>
-          <button type="button" disabled={downloading} onClick={handleBackup} className={btnPrimaryCls}>
+          <button type="button" disabled={downloading} onClick={handleBackup} className={btnSecondaryCls}>
             <Download className="w-4 h-4" />
-            <span>{downloading ? 'তৈরি হচ্ছে...' : 'ব্যাকআপ ডাউনলোড করুন'}</span>
+            <span>{downloading ? 'তৈরি হচ্ছে...' : 'ব্যাকআপ ফাইল ডাউনলোড করুন'}</span>
           </button>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-          <h3 className="text-base font-bold text-slate-900">ব্যাকআপ পুনরুদ্ধার (Restore)</h3>
+          <h3 className="text-base font-bold text-slate-900">ফাইল থেকে পুনরুদ্ধার (ঐচ্ছিক)</h3>
           <p className="text-sm text-slate-600">
-            পূর্বে সংরক্ষিত JSON ব্যাকআপ ফাইল আপলোড করে ডাটাবেস পুনরুদ্ধার করুন। বর্তমান ডেটা প্রতিস্থাপিত হবে।
+            আগে ডাউনলোড করে রাখা ব্যাকআপ ফাইল থাকলে সেটি এখান থেকে বেছে নিয়ে সব তথ্য ফিরিয়ে আনুন।
           </p>
           <label className={`${btnSecondaryCls} cursor-pointer inline-flex`}>
             <Upload className="w-4 h-4" />
@@ -422,6 +556,16 @@ export function BackupView({
           </label>
         </div>
       </div>
+
+      <ConfirmModal
+        open={Boolean(pendingAutoRestore)}
+        title="স্বয়ংক্রিয় ব্যাকআপ পুনরুদ্ধার নিশ্চিত করুন"
+        message="আপনি কি নির্বাচিত স্বয়ংক্রিয় ব্যাকআপের তথ্য ফিরিয়ে আনতে চান? (নিরাপত্তার জন্য বর্তমান তথ্যেরও একটি কপি আগে সংরক্ষণ করে রাখা হবে।)"
+        confirmLabel={restoring ? 'ফিরিয়ে আনা হচ্ছে...' : 'হ্যাঁ, ফিরিয়ে আনুন'}
+        danger
+        onConfirm={confirmAutoRestore}
+        onCancel={() => setPendingAutoRestore(null)}
+      />
 
       <ConfirmModal
         open={Boolean(pendingRestore)}
