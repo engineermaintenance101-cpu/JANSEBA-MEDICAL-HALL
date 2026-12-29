@@ -1,7 +1,15 @@
+import { Capacitor } from '@capacitor/core';
+import { handleOfflineApiRequest, OfflineHttpError } from './offline/offlineApi';
+
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+const FORCE_OFFLINE = import.meta.env.VITE_OFFLINE_MODE === 'true';
 
 let authToken: string | null = null;
 let onUnauthorizedHandler: ((message: string) => void) | null = null;
+
+export function isOfflineMode(): boolean {
+  return FORCE_OFFLINE || (Capacitor.isNativePlatform() && !API_BASE_URL);
+}
 
 export function getApiUrl(path: string): string {
   if (/^https?:\/\//i.test(path)) return path;
@@ -34,6 +42,30 @@ export async function apiRequest<T = unknown>(
   url: string,
   options: RequestInit = {}
 ): Promise<T> {
+  if (isOfflineMode()) {
+    try {
+      return await handleOfflineApiRequest<T>(url, options, authToken);
+    } catch (err) {
+      if (err instanceof OfflineHttpError) {
+        if (
+          err.status === 401 &&
+          onUnauthorizedHandler &&
+          !url.startsWith('/api/auth/login') &&
+          !url.startsWith('/api/auth/setup') &&
+          !url.startsWith('/api/auth/signup')
+        ) {
+          authToken = null;
+          onUnauthorizedHandler(err.message);
+        }
+        throw new ApiError(err.message, err.status, err.data);
+      }
+      throw new ApiError(
+        (err as Error).message || 'লোকাল ডাটাবেসে কাজটি সম্পন্ন করা যায়নি।',
+        500
+      );
+    }
+  }
+
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     throw new ApiError('ইন্টারনেট সংযোগ নেই। অনুগ্রহ করে সংযোগ পরীক্ষা করে পুনরায় চেষ্টা করুন।', 0);
   }

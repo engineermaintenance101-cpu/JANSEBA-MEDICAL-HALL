@@ -12345,66 +12345,8 @@ var ZoomIn = createLucideIcon("zoom-in", [
 		key: "durymu"
 	}]
 ]);
-// src/api.ts
-var import_client = require_client();
-var API_BASE_URL = "".replace(/\/+$/, "");
-var authToken = null;
-var onUnauthorizedHandler = null;
-function getApiUrl(path) {
-	if (/^https?:\/\//i.test(path)) return path;
-	return `${API_BASE_URL}${path.startsWith("/") ? path : `/${path}`}`;
-}
-function setAuthToken(token) {
-	authToken = token;
-}
-function setOnUnauthorized(handler) {
-	onUnauthorizedHandler = handler;
-}
-var ApiError = class extends Error {
-	constructor(message, status, data = {}) {
-		super(message);
-		this.status = status;
-		this.data = data;
-	}
-};
-async function apiRequest(url, options = {}) {
-	if (typeof navigator !== "undefined" && navigator.onLine === false) throw new ApiError("ইন্টারনেট সংযোগ নেই। অনুগ্রহ করে সংযোগ পরীক্ষা করে পুনরায় চেষ্টা করুন।", 0);
-	const headers = {
-		"Content-Type": "application/json",
-		...options.headers || {}
-	};
-	if (authToken) headers["Authorization"] = `Bearer ${authToken}`;
-	let res;
-	try {
-		res = await fetch(getApiUrl(url), {
-			...options,
-			headers
-		});
-	} catch {
-		throw new ApiError("সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি। ইন্টারনেট সংযোগ ও সার্ভার ঠিকানা যাচাই করুন।", 0);
-	}
-	const text = await res.text();
-	let json = {};
-	let isJson = false;
-	if (text) try {
-		json = JSON.parse(text);
-		isJson = true;
-	} catch {
-		json = {};
-		isJson = false;
-	}
-	if (!res.ok) {
-		const errMsg = typeof json.error === "string" ? json.error : "অনুরোধ সম্পন্ন করা যায়নি।";
-		if (res.status === 401 && onUnauthorizedHandler && !url.startsWith("/api/auth/login") && !url.startsWith("/api/auth/setup") && !url.startsWith("/api/auth/signup")) {
-			authToken = null;
-			onUnauthorizedHandler(errMsg);
-		}
-		throw new ApiError(errMsg, res.status, json);
-	}
-	if (!isJson) throw new ApiError(/^\s*</.test(text) ? "সার্ভারের ঠিকানা (VITE_API_BASE_URL) সঠিকভাবে সেট করা নেই। অনুগ্রহ করে লাইভ সার্ভার URL দিয়ে পুনরায় APK তৈরি করুন।" : "সার্ভার থেকে অপ্রত্যাশিত উত্তর পাওয়া গেছে।", 0);
-	return json;
-}
 // node_modules/@capacitor/core/dist/index.js
+var import_client = require_client();
 /*! Capacitor: https://capacitorjs.com/ - MIT License */
 var ExceptionCode;
 (function(ExceptionCode) {
@@ -12852,6 +12794,1728 @@ var CapacitorHttpPluginWeb = class extends WebPlugin {
 	}
 };
 registerPlugin("CapacitorHttp", { web: () => new CapacitorHttpPluginWeb() });
+// src/offline/offlineDb.ts
+var IDB_NAME = "janseba_medical_offline_db";
+var IDB_VERSION = 1;
+var IDB_STORE = "state";
+var IDB_KEY = "database";
+var cachedDb = null;
+var idbPromise = null;
+var opQueue = Promise.resolve();
+function createInitialOfflineDb() {
+	return {
+		version: 1,
+		patients: [],
+		consultations: [],
+		prescriptions: [],
+		appointments: [],
+		medicines: [],
+		medicine_batches: [],
+		sales: [],
+		sale_items: [],
+		suppliers: [],
+		purchases: [],
+		expenses: [],
+		payments: [],
+		users: [],
+		chamber_settings: {
+			id: "default",
+			nameBn: "জনসেবা মেডিকেল হল",
+			nameEn: "Janseba Medical Hall",
+			address: "",
+			mobile: "",
+			altContact: "",
+			openingHours: "সকাল ৯:০০ – রাত ১০:০০",
+			logoDataUrl: "",
+			providerName: "",
+			qualification: "Diploma in Medical Faculty",
+			regNo: "",
+			sessionTimeoutMinutes: 30,
+			lastBackupAt: null,
+			updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+		},
+		audit_logs: []
+	};
+}
+function normalizeDb(parsed) {
+	const base = createInitialOfflineDb();
+	if (!parsed || typeof parsed !== "object") return base;
+	return {
+		version: typeof parsed.version === "number" ? parsed.version : 1,
+		patients: Array.isArray(parsed.patients) ? parsed.patients : [],
+		consultations: Array.isArray(parsed.consultations) ? parsed.consultations : [],
+		prescriptions: Array.isArray(parsed.prescriptions) ? parsed.prescriptions : [],
+		appointments: Array.isArray(parsed.appointments) ? parsed.appointments : [],
+		medicines: Array.isArray(parsed.medicines) ? parsed.medicines : [],
+		medicine_batches: Array.isArray(parsed.medicine_batches) ? parsed.medicine_batches : [],
+		sales: Array.isArray(parsed.sales) ? parsed.sales : [],
+		sale_items: Array.isArray(parsed.sale_items) ? parsed.sale_items : [],
+		suppliers: Array.isArray(parsed.suppliers) ? parsed.suppliers : [],
+		purchases: Array.isArray(parsed.purchases) ? parsed.purchases : [],
+		expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
+		payments: Array.isArray(parsed.payments) ? parsed.payments : [],
+		users: Array.isArray(parsed.users) ? parsed.users : [],
+		chamber_settings: {
+			...base.chamber_settings,
+			...parsed.chamber_settings || {}
+		},
+		audit_logs: Array.isArray(parsed.audit_logs) ? parsed.audit_logs : []
+	};
+}
+function openIdb() {
+	if (idbPromise) return idbPromise;
+	idbPromise = new Promise((resolve, reject) => {
+		const req = indexedDB.open(IDB_NAME, IDB_VERSION);
+		req.onupgradeneeded = () => {
+			const db = req.result;
+			if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
+		};
+		req.onsuccess = () => resolve(req.result);
+		req.onerror = () => {
+			idbPromise = null;
+			reject(req.error || /* @__PURE__ */ new Error("লোকাল ডাটাবেস খোলা যায়নি।"));
+		};
+	});
+	return idbPromise;
+}
+async function getOfflineDb() {
+	if (cachedDb) return cachedDb;
+	const idb = await openIdb();
+	const data = await new Promise((resolve, reject) => {
+		const req = idb.transaction(IDB_STORE, "readonly").objectStore(IDB_STORE).get(IDB_KEY);
+		req.onsuccess = () => resolve(req.result);
+		req.onerror = () => reject(req.error || /* @__PURE__ */ new Error("লোকাল ডাটাবেস পড়া যায়নি।"));
+	});
+	cachedDb = normalizeDb(data);
+	if (!data) await persistOfflineDb(cachedDb);
+	return cachedDb;
+}
+async function persistOfflineDb(db) {
+	const idb = await openIdb();
+	await new Promise((resolve, reject) => {
+		const req = idb.transaction(IDB_STORE, "readwrite").objectStore(IDB_STORE).put(db, IDB_KEY);
+		req.onsuccess = () => resolve();
+		req.onerror = () => reject(req.error || /* @__PURE__ */ new Error("ফোনের মেমোরিতে তথ্য সংরক্ষণ করা যায়নি।"));
+	});
+}
+function runOfflineTx(fn) {
+	const next = opQueue.then(async () => {
+		return fn(await getOfflineDb());
+	});
+	opQueue = next.catch(() => void 0);
+	return next;
+}
+function bytesToHex(bytes) {
+	return Array.from(bytes).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+function hexToBytes(hex) {
+	const clean = hex.length % 2 === 0 ? hex : `0${hex}`;
+	const out = new Uint8Array(clean.length / 2);
+	for (let i = 0; i < out.length; i++) out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+	return out;
+}
+function constantTimeEqual(a, b) {
+	if (a.length !== b.length) return false;
+	let diff = 0;
+	for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+	return diff === 0;
+}
+function randomHex(byteLength = 16) {
+	const buf = new Uint8Array(byteLength);
+	crypto.getRandomValues(buf);
+	return bytesToHex(buf);
+}
+async function hashPasswordOffline(password, saltHex) {
+	const salt = saltHex || randomHex(16);
+	const enc = new TextEncoder();
+	const keyMaterial = await crypto.subtle.importKey("raw", enc.encode(password), { name: "PBKDF2" }, false, ["deriveBits"]);
+	const saltBytes = hexToBytes(salt);
+	const derivedBits = await crypto.subtle.deriveBits({
+		name: "PBKDF2",
+		salt: saltBytes.buffer.slice(saltBytes.byteOffset, saltBytes.byteOffset + saltBytes.byteLength),
+		iterations: 1e5,
+		hash: "SHA-256"
+	}, keyMaterial, 256);
+	return {
+		hash: bytesToHex(new Uint8Array(derivedBits)),
+		salt
+	};
+}
+async function verifyPasswordOffline(password, expectedHash, salt) {
+	try {
+		const { hash } = await hashPasswordOffline(password, salt);
+		return constantTimeEqual(hash, expectedHash);
+	} catch {
+		return false;
+	}
+}
+function sanitizeUser(user) {
+	const { passwordHash: _h, passwordSalt: _s, ...safe } = user;
+	return safe;
+}
+function cleanStr(value, maxLen = 500) {
+	if (typeof value !== "string") return "";
+	return value.trim().slice(0, maxLen);
+}
+function cleanNum(value, fallback = 0) {
+	const n = Number(value);
+	return Number.isFinite(n) ? n : fallback;
+}
+function newId(prefix = "id") {
+	return `${prefix}_${typeof crypto.randomUUID === "function" ? crypto.randomUUID() : randomHex(16)}`;
+}
+function isValidBDMobile$1(mobile) {
+	const cleaned = mobile.replace(/[\s\-+]/g, "");
+	return /^(8801[3-9]\d{8}|01[3-9]\d{8})$/.test(cleaned);
+}
+function todayDateStr() {
+	const now = /* @__PURE__ */ new Date();
+	return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+}
+function daysUntilDate(dateStr) {
+	if (!dateStr) return 9999;
+	const today = /* @__PURE__ */ new Date();
+	today.setHours(0, 0, 0, 0);
+	const target = new Date(dateStr);
+	target.setHours(0, 0, 0, 0);
+	return Math.ceil((target.getTime() - today.getTime()) / 864e5);
+}
+function generatePatientCode(db) {
+	const prefix = `JMH-${(/* @__PURE__ */ new Date()).getFullYear()}-`;
+	let maxSeq = 0;
+	for (const p of db.patients) if (p.patientCode.startsWith(prefix)) {
+		const seq = Number(p.patientCode.slice(prefix.length));
+		if (Number.isFinite(seq) && seq > maxSeq) maxSeq = seq;
+	}
+	return `${prefix}${String(maxSeq + 1).padStart(4, "0")}`;
+}
+function generatePrescriptionNo(db) {
+	const prefix = `RX-${todayDateStr().replace(/-/g, "")}-`;
+	let maxSeq = 0;
+	for (const p of db.prescriptions) if (p.prescriptionNo.startsWith(prefix)) {
+		const seq = Number(p.prescriptionNo.slice(prefix.length));
+		if (Number.isFinite(seq) && seq > maxSeq) maxSeq = seq;
+	}
+	return `${prefix}${String(maxSeq + 1).padStart(4, "0")}`;
+}
+function generateInvoiceNo(db) {
+	const prefix = `INV-${todayDateStr().replace(/-/g, "")}-`;
+	let maxSeq = 0;
+	for (const s of db.sales) if (s.invoiceNo.startsWith(prefix)) {
+		const seq = Number(s.invoiceNo.slice(prefix.length));
+		if (Number.isFinite(seq) && seq > maxSeq) maxSeq = seq;
+	}
+	return `${prefix}${String(maxSeq + 1).padStart(4, "0")}`;
+}
+function generatePurchaseNo(db) {
+	const prefix = `PUR-${todayDateStr().replace(/-/g, "")}-`;
+	let maxSeq = 0;
+	for (const p of db.purchases) if (p.purchaseNo.startsWith(prefix)) {
+		const seq = Number(p.purchaseNo.slice(prefix.length));
+		if (Number.isFinite(seq) && seq > maxSeq) maxSeq = seq;
+	}
+	return `${prefix}${String(maxSeq + 1).padStart(4, "0")}`;
+}
+function generateMedicineCode(db) {
+	let maxSeq = 0;
+	for (const m of db.medicines) {
+		const match = m.medicineCode.match(/^MED-(\d+)$/);
+		if (match) {
+			const seq = Number(match[1]);
+			if (seq > maxSeq) maxSeq = seq;
+		}
+	}
+	return `MED-${String(maxSeq + 1).padStart(4, "0")}`;
+}
+function addAuditLog(db, user, action, entity, entityId, summary) {
+	db.audit_logs.unshift({
+		id: newId("log"),
+		timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+		userId: user.id,
+		userName: user.name,
+		userRole: user.role,
+		action,
+		entity,
+		entityId,
+		summary: summary.slice(0, 400)
+	});
+	if (db.audit_logs.length > 2e3) db.audit_logs.length = 2e3;
+}
+function recalcMedicineStock(db, medicineId) {
+	const med = db.medicines.find((m) => m.id === medicineId);
+	if (!med) return;
+	med.currentStock = db.medicine_batches.filter((b) => b.medicineId === medicineId && !b.recalled).reduce((sum, b) => sum + Math.max(0, b.quantity), 0);
+	med.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+}
+function getPatientVisitStats(db, patientId) {
+	const visits = db.consultations.filter((c) => c.patientId === patientId);
+	if (!visits.length) return {
+		visitCount: 0,
+		lastVisitDate: null
+	};
+	visits.sort((a, b) => new Date(b.consultationDate).getTime() - new Date(a.consultationDate).getTime());
+	return {
+		visitCount: visits.length,
+		lastVisitDate: visits[0].consultationDate
+	};
+}
+function getMonthlyTotals(db, yearMonth) {
+	const consultationIncome = db.consultations.filter((c) => c.consultationDate.startsWith(yearMonth)).reduce((sum, c) => sum + cleanNum(c.consultationFee), 0);
+	const salesIncome = db.sales.filter((s) => s.date.startsWith(yearMonth)).reduce((sum, s) => sum + cleanNum(s.total), 0);
+	const otherIncome = db.payments.filter((p) => p.type === "income" && p.category === "other_income" && p.date.startsWith(yearMonth)).reduce((sum, p) => sum + cleanNum(p.amount), 0);
+	const expensesTotal = db.expenses.filter((e) => e.date.startsWith(yearMonth)).reduce((sum, e) => sum + cleanNum(e.amount), 0);
+	const visits = db.consultations.filter((c) => c.consultationDate.startsWith(yearMonth)).length;
+	return {
+		consultationIncome,
+		salesIncome,
+		otherIncome,
+		income: consultationIncome + salesIncome + otherIncome,
+		expenses: expensesTotal,
+		visits
+	};
+}
+function safeLogoUrl(raw) {
+	if (typeof raw !== "string") return "";
+	const trimmed = raw.trim();
+	if (!trimmed) return "";
+	if (trimmed.length > 35e4) throw new Error("লোগোর ফাইল সাইজ খুব বড়। অনুগ্রহ করে ৩০০ কেবি এর নিচে আপলোড করুন।");
+	if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) return trimmed;
+	throw new Error("শুধুমাত্র PNG, JPG, বা WEBP ইমেজ আপলোড করা যাবে।");
+}
+function safeScanImages(raw) {
+	if (!Array.isArray(raw)) return [];
+	const valid = [];
+	for (const item of raw.slice(0, 8)) {
+		if (typeof item !== "string") continue;
+		const trimmed = item.trim();
+		if (!trimmed || trimmed.length > 2e6) continue;
+		if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) valid.push(trimmed);
+	}
+	return valid;
+}
+// src/offline/offlineApi.ts
+var offlineSessions = /* @__PURE__ */ new Map();
+var OfflineHttpError = class extends Error {
+	constructor(message, status, data = {}) {
+		super(message);
+		this.status = status;
+		this.data = data;
+	}
+};
+function requireOfflineAuth(db, authToken) {
+	if (!authToken) throw new OfflineHttpError("অনুগ্রহ করে প্রথমে লগইন করুন।", 401);
+	const session = offlineSessions.get(authToken);
+	if (!session) throw new OfflineHttpError("সেশনের মেয়াদ শেষ হয়েছে। পুনরায় লগইন করুন।", 401);
+	const timeoutMs = Math.max(5, db.chamber_settings.sessionTimeoutMinutes || 30) * 60 * 1e3;
+	if (Date.now() - session.lastActiveAt > timeoutMs) {
+		offlineSessions.delete(authToken);
+		throw new OfflineHttpError("নিষ্ক্রিয়তার কারণে সেশনের মেয়াদ শেষ হয়েছে। পুনরায় লগইন করুন।", 401);
+	}
+	const user = db.users.find((u) => u.id === session.userId && u.active);
+	if (!user) {
+		offlineSessions.delete(authToken);
+		throw new OfflineHttpError("ব্যবহারকারী অ্যাকাউন্টটি নিষ্ক্রিয় অথবা পাওয়া যায়নি।", 401);
+	}
+	session.lastActiveAt = Date.now();
+	return {
+		user,
+		session
+	};
+}
+function requireOfflineAdmin(user) {
+	if (user.role !== "admin") throw new OfflineHttpError("এই কাজটির জন্য শুধুমাত্র অ্যাডমিনিস্ট্রেটরের অনুমতি রয়েছে।", 403);
+}
+function parseBody(body) {
+	if (!body) return {};
+	if (typeof body === "string") try {
+		const parsed = JSON.parse(body);
+		return parsed && typeof parsed === "object" ? parsed : {};
+	} catch {
+		return {};
+	}
+	return {};
+}
+function parsePath(rawUrl) {
+	const [pathPart, queryPart = ""] = rawUrl.split("?");
+	return {
+		path: pathPart.replace(/\/+$/, "") || "/",
+		query: new URLSearchParams(queryPart)
+	};
+}
+var ALLOWED_PAYMENT_METHODS = [
+	"নগদ (Cash)",
+	"বিকাশ (bKash)",
+	"নগদ অ্যাপ (Nagad)",
+	"কার্ড (Card)",
+	"ব্যাংক",
+	"বাকি (Due)"
+];
+var ALLOWED_EXPENSE_CATEGORIES = [
+	"medicine_purchase",
+	"rent",
+	"electricity",
+	"salary",
+	"maintenance",
+	"other"
+];
+async function handleOfflineApiRequest(rawUrl, options = {}, authToken = null) {
+	const method = (options.method || "GET").toUpperCase();
+	const { path, query } = parsePath(rawUrl);
+	const body = parseBody(options.body);
+	return runOfflineTx(async (db) => {
+		if (method === "GET" && path === "/api/auth/status") return {
+			needsSetup: db.users.length === 0,
+			chamberNameBn: db.chamber_settings.nameBn,
+			chamberNameEn: db.chamber_settings.nameEn,
+			storageMode: "offline-device-db"
+		};
+		if (method === "POST" && path === "/api/auth/setup") {
+			if (db.users.length > 0) throw new OfflineHttpError("প্রাথমিক অ্যাডমিন অ্যাকাউন্ট ইতিমধ্যে তৈরি করা হয়েছে।", 409);
+			const name = cleanStr(body.name, 120);
+			const email = cleanStr(body.email, 160).toLowerCase();
+			const password = String(body.password || "");
+			const qualification = cleanStr(body.qualification, 160) || "Diploma in Medical Faculty";
+			const regNo = cleanStr(body.regNo, 80);
+			if (!name || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new OfflineHttpError("সঠিক নাম এবং ইমেইল ঠিকানা প্রদান করুন।", 400);
+			if (password.length < 6 || password.length > 128) throw new OfflineHttpError("পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।", 400);
+			const now = (/* @__PURE__ */ new Date()).toISOString();
+			const { hash, salt } = await hashPasswordOffline(password);
+			const adminUser = {
+				id: newId("usr"),
+				name,
+				email,
+				role: "admin",
+				qualification,
+				regNo,
+				active: true,
+				passwordHash: hash,
+				passwordSalt: salt,
+				createdAt: now,
+				updatedAt: now,
+				lastLoginAt: now
+			};
+			db.users.push(adminUser);
+			if (!db.chamber_settings.providerName) {
+				db.chamber_settings.providerName = name;
+				db.chamber_settings.qualification = qualification;
+				db.chamber_settings.regNo = regNo;
+				db.chamber_settings.updatedAt = now;
+			}
+			addAuditLog(db, adminUser, "CREATE", "users", adminUser.id, `প্রাথমিক অ্যাডমিন অ্যাকাউন্ট তৈরি: ${adminUser.email}`);
+			await persistOfflineDb(db);
+			const token = randomHex(32);
+			offlineSessions.set(token, {
+				token,
+				userId: adminUser.id,
+				lastActiveAt: Date.now(),
+				createdAt: Date.now()
+			});
+			return {
+				token,
+				user: sanitizeUser(adminUser),
+				settings: db.chamber_settings
+			};
+		}
+		if (method === "POST" && path === "/api/auth/signup") {
+			const name = cleanStr(body.name, 120);
+			const email = cleanStr(body.email, 160).toLowerCase();
+			const password = String(body.password || "");
+			const qualification = cleanStr(body.qualification, 160) || "Diploma in Medical Faculty";
+			const regNo = cleanStr(body.regNo, 80);
+			if (!name) throw new OfflineHttpError("অনুগ্রহ করে আপনার পূর্ণ নাম লিখুন।", 400);
+			if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new OfflineHttpError("সঠিক ইমেইল ঠিকানা প্রদান করুন।", 400);
+			if (password.length < 6 || password.length > 128) throw new OfflineHttpError("পাসওয়ার্ড ৬ থেকে ১২৮ অক্ষরের মধ্যে হতে হবে।", 400);
+			if (db.users.some((u) => u.email.toLowerCase() === email)) throw new OfflineHttpError("এই ইমেইল দিয়ে ইতিমধ্যে একটি অ্যাকাউন্ট রয়েছে। অনুগ্রহ করে লগইন করুন।", 409);
+			const now = (/* @__PURE__ */ new Date()).toISOString();
+			const { hash, salt } = await hashPasswordOffline(password);
+			const assignedRole = db.users.length === 0 ? "admin" : "staff";
+			const newUser = {
+				id: newId("usr"),
+				name,
+				email,
+				role: assignedRole,
+				qualification,
+				regNo,
+				active: true,
+				passwordHash: hash,
+				passwordSalt: salt,
+				createdAt: now,
+				updatedAt: now,
+				lastLoginAt: now
+			};
+			db.users.push(newUser);
+			if (assignedRole === "admin" && !db.chamber_settings.providerName) {
+				db.chamber_settings.providerName = name;
+				db.chamber_settings.qualification = qualification;
+				db.chamber_settings.regNo = regNo;
+				db.chamber_settings.updatedAt = now;
+			}
+			addAuditLog(db, newUser, "CREATE", "users", newUser.id, `নতুন অ্যাকাউন্ট সাইন আপ (${assignedRole}): ${newUser.email}`);
+			await persistOfflineDb(db);
+			const token = randomHex(32);
+			offlineSessions.set(token, {
+				token,
+				userId: newUser.id,
+				lastActiveAt: Date.now(),
+				createdAt: Date.now()
+			});
+			return {
+				token,
+				user: sanitizeUser(newUser),
+				settings: db.chamber_settings
+			};
+		}
+		if (method === "POST" && path === "/api/auth/login") {
+			const email = cleanStr(body.email, 160).toLowerCase();
+			const password = String(body.password || "");
+			if (!email || !password) throw new OfflineHttpError("ইমেইল এবং পাসওয়ার্ড দিন।", 400);
+			const user = db.users.find((u) => u.email.toLowerCase() === email);
+			if (!user || !user.active || !await verifyPasswordOffline(password, user.passwordHash, user.passwordSalt)) throw new OfflineHttpError("ভুল ইমেইল অথবা পাসওয়ার্ড।", 401);
+			user.lastLoginAt = (/* @__PURE__ */ new Date()).toISOString();
+			addAuditLog(db, user, "LOGIN", "auth", user.id, `ব্যবহারকারী লগইন করেছেন: ${user.email}`);
+			await persistOfflineDb(db);
+			const token = randomHex(32);
+			offlineSessions.set(token, {
+				token,
+				userId: user.id,
+				lastActiveAt: Date.now(),
+				createdAt: Date.now()
+			});
+			return {
+				token,
+				user: sanitizeUser(user),
+				settings: db.chamber_settings
+			};
+		}
+		if (method === "POST" && path === "/api/auth/logout") {
+			const { user, session } = requireOfflineAuth(db, authToken);
+			offlineSessions.delete(session.token);
+			addAuditLog(db, user, "LOGOUT", "auth", user.id, `ব্যবহারকারী লগআউট করেছেন: ${user.email}`);
+			await persistOfflineDb(db);
+			return { ok: true };
+		}
+		if (method === "GET" && path === "/api/auth/me") {
+			const { user } = requireOfflineAuth(db, authToken);
+			return {
+				user: sanitizeUser(user),
+				settings: db.chamber_settings
+			};
+		}
+		const { user } = requireOfflineAuth(db, authToken);
+		if (method === "GET" && path === "/api/dashboard") {
+			const today = todayDateStr();
+			const thisMonth = today.slice(0, 7);
+			const todayPatientIds = /* @__PURE__ */ new Set();
+			for (const p of db.patients) if (p.registeredAt.startsWith(today)) todayPatientIds.add(p.id);
+			for (const c of db.consultations) if (c.consultationDate.startsWith(today)) todayPatientIds.add(c.patientId);
+			const todayConsultationFees = db.consultations.filter((c) => c.consultationDate.startsWith(today)).reduce((sum, c) => sum + cleanNum(c.consultationFee), 0);
+			const todayPharmacySales = db.sales.filter((s) => s.date.startsWith(today)).reduce((sum, s) => sum + cleanNum(s.total), 0);
+			const monthlyStats = getMonthlyTotals(db, thisMonth);
+			const lowStockMedicines = db.medicines.filter((m) => m.currentStock <= m.minStockLevel);
+			const expiringBatches = db.medicine_batches.filter((b) => b.quantity > 0).map((b) => ({
+				...b,
+				daysLeft: daysUntilDate(b.expiryDate)
+			})).filter((b) => b.daysLeft <= 90).sort((a, b) => a.daysLeft - b.daysLeft);
+			const bnMonthsShort = [
+				"জানু",
+				"ফেব্রু",
+				"মার্চ",
+				"এপ্রিল",
+				"মে",
+				"জুন",
+				"জুলাই",
+				"আগস্ট",
+				"সেপ্টে",
+				"অক্টো",
+				"নভে",
+				"ডিসে"
+			];
+			const monthlyChart = [];
+			const now = /* @__PURE__ */ new Date();
+			for (let i = 5; i >= 0; i--) {
+				const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+				const totals = getMonthlyTotals(db, `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`);
+				monthlyChart.push({
+					month: `${bnMonthsShort[d.getMonth()]} ${d.getFullYear()}`,
+					income: totals.income,
+					expenses: totals.expenses,
+					visits: totals.visits,
+					consultationIncome: totals.consultationIncome,
+					salesIncome: totals.salesIncome
+				});
+			}
+			const todayAppointments = db.appointments.filter((a) => a.date === today).sort((a, b) => a.time.localeCompare(b.time));
+			const recentPatients = [...db.patients].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()).slice(0, 5).map((p) => ({
+				...p,
+				...getPatientVisitStats(db, p.id)
+			}));
+			return {
+				totalPatients: db.patients.length,
+				todayPatients: todayPatientIds.size,
+				newPatientsThisMonth: db.patients.filter((p) => p.registeredAt.startsWith(thisMonth)).length,
+				totalConsultations: db.consultations.length,
+				todayConsultationFees,
+				todayPharmacySales,
+				monthlyRevenue: monthlyStats.income,
+				monthlyExpenses: monthlyStats.expenses,
+				monthlyNetProfit: monthlyStats.income - monthlyStats.expenses,
+				lowStockCount: lowStockMedicines.length,
+				expiring30Count: expiringBatches.filter((b) => b.daysLeft >= 0 && b.daysLeft <= 30).length,
+				expiring60Count: expiringBatches.filter((b) => b.daysLeft >= 0 && b.daysLeft <= 60).length,
+				expiring90Count: expiringBatches.filter((b) => b.daysLeft >= 0 && b.daysLeft <= 90).length,
+				expiredCount: expiringBatches.filter((b) => b.daysLeft < 0).length,
+				todayAppointments,
+				lowStockMedicines: lowStockMedicines.slice(0, 8),
+				expiringBatches: expiringBatches.slice(0, 10),
+				monthlyChart,
+				recentPatients
+			};
+		}
+		if (method === "GET" && path === "/api/search") {
+			const q = cleanStr(query.get("q"), 120).toLowerCase();
+			if (!q) return { patients: [] };
+			return { patients: db.patients.filter((p) => p.fullName.toLowerCase().includes(q) || p.mobile.toLowerCase().includes(q) || p.altMobile.toLowerCase().includes(q) || p.patientCode.toLowerCase().includes(q)).slice(0, 20).map((p) => ({
+				...p,
+				...getPatientVisitStats(db, p.id)
+			})) };
+		}
+		if (method === "GET" && path === "/api/patients") {
+			const q = cleanStr(query.get("q"), 120).toLowerCase();
+			const page = Math.max(1, Number(query.get("page")) || 1);
+			const limit = Math.min(100, Math.max(5, Number(query.get("limit")) || 20));
+			let filtered = db.patients;
+			if (q) filtered = filtered.filter((p) => p.fullName.toLowerCase().includes(q) || p.mobile.toLowerCase().includes(q) || p.altMobile.toLowerCase().includes(q) || p.patientCode.toLowerCase().includes(q));
+			const sorted = [...filtered].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+			const total = sorted.length;
+			return {
+				items: sorted.slice((page - 1) * limit, page * limit).map((p) => ({
+					...p,
+					...getPatientVisitStats(db, p.id)
+				})),
+				total,
+				page,
+				limit,
+				totalPages: Math.max(1, Math.ceil(total / limit))
+			};
+		}
+		if (method === "POST" && path === "/api/patients") {
+			const fullName = cleanStr(body.fullName, 160);
+			const mobile = cleanStr(body.mobile, 24);
+			const altMobile = cleanStr(body.altMobile, 24);
+			const age = cleanNum(body.age, -1);
+			const gender = body.gender;
+			const allowDuplicate = Boolean(body.allowDuplicate);
+			if (!fullName) throw new OfflineHttpError("রোগীর পূর্ণ নাম আবশ্যক।", 400);
+			if (!mobile || !isValidBDMobile$1(mobile)) throw new OfflineHttpError("সঠিক ১১ সংখ্যার বাংলাদেশি মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)।", 400);
+			if (altMobile && !isValidBDMobile$1(altMobile)) throw new OfflineHttpError("বিকল্প মোবাইল নম্বরটি সঠিক নয়।", 400);
+			if (age < 0 || age > 150) throw new OfflineHttpError("রোগীর সঠিক বয়স লিখুন।", 400);
+			if (![
+				"পুরুষ",
+				"মহিলা",
+				"অন্যান্য"
+			].includes(gender)) throw new OfflineHttpError("লিঙ্গ নির্বাচন করুন।", 400);
+			const normalizedMobile = mobile.replace(/[\s\-+]/g, "");
+			const duplicate = db.patients.find((p) => p.mobile.replace(/[\s\-+]/g, "") === normalizedMobile);
+			if (duplicate && duplicate.fullName.toLowerCase() === fullName.toLowerCase()) throw new OfflineHttpError(`এই নাম ও মোবাইল নম্বরে রোগী ইতিমধ্যে নিবন্ধিত আছেন (ID: ${duplicate.patientCode})।`, 409, { duplicatePatient: duplicate });
+			if (duplicate && !allowDuplicate) throw new OfflineHttpError(`এই মোবাইল নম্বরে ইতিমধ্যে একজন রোগী নিবন্ধিত আছেন (${duplicate.fullName}, ID: ${duplicate.patientCode})। একই পরিবারের সদস্য হলে নিশ্চিত করে পুনরায় সংরক্ষণ করুন।`, 409, {
+				duplicateWarning: true,
+				duplicatePatient: duplicate
+			});
+			const now = (/* @__PURE__ */ new Date()).toISOString();
+			const patient = {
+				id: newId("pat"),
+				patientCode: generatePatientCode(db),
+				fullName,
+				age,
+				dateOfBirth: cleanStr(body.dateOfBirth, 20),
+				gender,
+				mobile,
+				altMobile,
+				address: cleanStr(body.address, 400),
+				bloodGroup: cleanStr(body.bloodGroup, 10),
+				emergencyContact: cleanStr(body.emergencyContact, 120),
+				hasAllergies: Boolean(body.hasAllergies),
+				knownAllergies: body.hasAllergies === false ? "" : cleanStr(body.knownAllergies, 400),
+				previousConditions: cleanStr(body.previousConditions, 600),
+				notes: cleanStr(body.notes, 800),
+				registeredAt: now,
+				createdAt: now,
+				updatedAt: now,
+				createdBy: user.id
+			};
+			db.patients.push(patient);
+			addAuditLog(db, user, "CREATE", "patients", patient.id, `নতুন রোগী নিবন্ধন: ${patient.fullName} (${patient.patientCode})`);
+			await persistOfflineDb(db);
+			return {
+				...patient,
+				visitCount: 0,
+				lastVisitDate: null
+			};
+		}
+		const patientHistoryMatch = path.match(/^\/api\/patients\/([^/]+)\/history$/);
+		if (method === "GET" && patientHistoryMatch) {
+			const patientId = decodeURIComponent(patientHistoryMatch[1]);
+			const patient = db.patients.find((p) => p.id === patientId);
+			if (!patient) throw new OfflineHttpError("রোগীর তথ্য পাওয়া যায়নি।", 404);
+			const fromDate = cleanStr(query.get("fromDate"), 20);
+			const toDate = cleanStr(query.get("toDate"), 20);
+			let consultations = db.consultations.filter((c) => c.patientId === patient.id);
+			let prescriptions = db.prescriptions.filter((p) => p.patientId === patient.id);
+			if (fromDate) {
+				consultations = consultations.filter((c) => c.consultationDate.slice(0, 10) >= fromDate);
+				prescriptions = prescriptions.filter((p) => p.date.slice(0, 10) >= fromDate);
+			}
+			if (toDate) {
+				consultations = consultations.filter((c) => c.consultationDate.slice(0, 10) <= toDate);
+				prescriptions = prescriptions.filter((p) => p.date.slice(0, 10) <= toDate);
+			}
+			consultations.sort((a, b) => new Date(b.consultationDate).getTime() - new Date(a.consultationDate).getTime());
+			prescriptions.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+			const appointments = db.appointments.filter((a) => a.patientId === patient.id).sort((a, b) => b.date.localeCompare(a.date));
+			const sales = db.sales.filter((s) => s.patientId === patient.id).sort((a, b) => b.date.localeCompare(a.date)).map((s) => ({
+				...s,
+				items: db.sale_items.filter((i) => i.saleId === s.id)
+			}));
+			return {
+				patient: {
+					...patient,
+					...getPatientVisitStats(db, patient.id)
+				},
+				consultations,
+				prescriptions,
+				appointments,
+				sales
+			};
+		}
+		const patientIdMatch = path.match(/^\/api\/patients\/([^/]+)$/);
+		if (patientIdMatch) {
+			const patientId = decodeURIComponent(patientIdMatch[1]);
+			if (method === "PUT") {
+				const patient = db.patients.find((p) => p.id === patientId);
+				if (!patient) throw new OfflineHttpError("রোগীর তথ্য পাওয়া যায়নি।", 404);
+				const fullName = cleanStr(body.fullName, 160);
+				const mobile = cleanStr(body.mobile, 24);
+				const altMobile = cleanStr(body.altMobile, 24);
+				if (!fullName || !mobile || !isValidBDMobile$1(mobile)) throw new OfflineHttpError("সঠিক নাম এবং মোবাইল নম্বর দিন।", 400);
+				if (altMobile && !isValidBDMobile$1(altMobile)) throw new OfflineHttpError("বিকল্প মোবাইল নম্বরটি সঠিক নয়।", 400);
+				patient.fullName = fullName;
+				patient.age = cleanNum(body.age, patient.age);
+				patient.dateOfBirth = cleanStr(body.dateOfBirth, 20);
+				if ([
+					"পুরুষ",
+					"মহিলা",
+					"অন্যান্য"
+				].includes(String(body.gender))) patient.gender = body.gender;
+				patient.mobile = mobile;
+				patient.altMobile = altMobile;
+				patient.address = cleanStr(body.address, 400);
+				patient.bloodGroup = cleanStr(body.bloodGroup, 10);
+				patient.emergencyContact = cleanStr(body.emergencyContact, 120);
+				if (typeof body.hasAllergies === "boolean") patient.hasAllergies = body.hasAllergies;
+				patient.knownAllergies = body.hasAllergies === false ? "" : cleanStr(body.knownAllergies, 400);
+				patient.previousConditions = cleanStr(body.previousConditions, 600);
+				patient.notes = cleanStr(body.notes, 800);
+				patient.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+				addAuditLog(db, user, "UPDATE", "patients", patient.id, `রোগীর তথ্য হালনাগাদ: ${patient.fullName} (${patient.patientCode})`);
+				await persistOfflineDb(db);
+				return {
+					...patient,
+					...getPatientVisitStats(db, patient.id)
+				};
+			}
+			if (method === "DELETE") {
+				requireOfflineAdmin(user);
+				const idx = db.patients.findIndex((p) => p.id === patientId);
+				if (idx === -1) throw new OfflineHttpError("রোগীর তথ্য পাওয়া যায়নি।", 404);
+				if (db.consultations.some((c) => c.patientId === patientId) || db.prescriptions.some((p) => p.patientId === patientId)) throw new OfflineHttpError("চিকিৎসা ইতিহাস বা প্রেসক্রিপশন থাকা রোগী মুছে ফেলা যাবে না।", 400);
+				const [removed] = db.patients.splice(idx, 1);
+				addAuditLog(db, user, "DELETE", "patients", removed.id, `রোগীর রেকর্ড মুছে ফেলা হয়েছে: ${removed.fullName} (${removed.patientCode})`);
+				await persistOfflineDb(db);
+				return { ok: true };
+			}
+		}
+		if (method === "GET" && path === "/api/consultations") {
+			const patientId = cleanStr(query.get("patientId"), 100);
+			let list = db.consultations;
+			if (patientId) list = list.filter((c) => c.patientId === patientId);
+			return { items: [...list].sort((a, b) => new Date(b.consultationDate).getTime() - new Date(a.consultationDate).getTime()) };
+		}
+		if (method === "POST" && path === "/api/consultations") {
+			const patient = db.patients.find((p) => p.id === body.patientId);
+			if (!patient) throw new OfflineHttpError("অনুগ্রহ করে নিবন্ধিত রোগী নির্বাচন করুন।", 400);
+			const consultationDate = cleanStr(body.consultationDate, 40) || (/* @__PURE__ */ new Date()).toISOString();
+			const fee = Math.max(0, cleanNum(body.consultationFee, 0));
+			const now = (/* @__PURE__ */ new Date()).toISOString();
+			const consultation = {
+				id: newId("con"),
+				patientId: patient.id,
+				patientCode: patient.patientCode,
+				patientName: patient.fullName,
+				consultationDate,
+				ageAtConsultation: cleanNum(body.ageAtConsultation, patient.age),
+				chiefComplaints: cleanStr(body.chiefComplaints, 1e3),
+				symptoms: cleanStr(body.symptoms, 1e3),
+				symptomDuration: cleanStr(body.symptomDuration, 120),
+				temperature: cleanStr(body.temperature, 40),
+				bloodPressure: cleanStr(body.bloodPressure, 40),
+				pulseRate: cleanStr(body.pulseRate, 40),
+				oxygenSaturation: cleanStr(body.oxygenSaturation, 40),
+				weight: cleanStr(body.weight, 40),
+				clinicalObservations: cleanStr(body.clinicalObservations, 1200),
+				clinicalObservationImages: safeScanImages(body.clinicalObservationImages),
+				diagnosis: cleanStr(body.diagnosis, 800),
+				treatmentPlan: cleanStr(body.treatmentPlan, 1500),
+				prescribedMedicinesText: cleanStr(body.prescribedMedicinesText, 1500),
+				testRecommendations: cleanStr(body.testRecommendations, 800),
+				testReportImages: safeScanImages(body.testReportImages),
+				handwrittenPrescriptionImages: safeScanImages(body.handwrittenPrescriptionImages),
+				followUpDate: cleanStr(body.followUpDate, 20),
+				consultationFee: fee,
+				notes: cleanStr(body.notes, 1e3),
+				clinicianName: user.name,
+				clinicianId: user.id,
+				createdAt: now,
+				updatedAt: now
+			};
+			db.consultations.push(consultation);
+			if (fee > 0) db.payments.push({
+				id: newId("pay"),
+				date: consultationDate.slice(0, 10),
+				type: "income",
+				category: "consultation_fee",
+				referenceId: consultation.id,
+				referenceLabel: `${patient.fullName} (${patient.patientCode})`,
+				amount: fee,
+				paymentMethod: cleanStr(body.paymentMethod, 40) || "নগদ (Cash)",
+				notes: "পরামর্শ ফি",
+				createdBy: user.id,
+				createdAt: now
+			});
+			if (consultation.followUpDate) db.appointments.push({
+				id: newId("apt"),
+				patientId: patient.id,
+				patientName: patient.fullName,
+				mobile: patient.mobile,
+				date: consultation.followUpDate,
+				time: "10:00",
+				status: "Scheduled",
+				followUpDate: consultation.followUpDate,
+				notes: "ফলো-আপ ভিজিট",
+				createdAt: now,
+				updatedAt: now
+			});
+			addAuditLog(db, user, "CREATE", "consultations", consultation.id, `নতুন পরামর্শ সংরক্ষণ: ${patient.fullName} (${patient.patientCode}), ফি: ৳${fee}`);
+			await persistOfflineDb(db);
+			return consultation;
+		}
+		if (method === "GET" && path === "/api/prescriptions") {
+			const patientId = cleanStr(query.get("patientId"), 100);
+			let list = db.prescriptions;
+			if (patientId) list = list.filter((p) => p.patientId === patientId);
+			return { items: [...list].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()) };
+		}
+		if (method === "POST" && path === "/api/prescriptions") {
+			const patient = db.patients.find((p) => p.id === body.patientId);
+			if (!patient) throw new OfflineHttpError("অনুগ্রহ করে নিবন্ধিত রোগী নির্বাচন করুন।", 400);
+			const medicines = (Array.isArray(body.medicines) ? body.medicines : []).filter((m) => cleanStr(m?.name, 160)).slice(0, 40).map((m) => {
+				const item = m;
+				return {
+					name: cleanStr(item.name, 160),
+					strength: cleanStr(item.strength, 60),
+					dosage: cleanStr(item.dosage, 100),
+					route: cleanStr(item.route, 60),
+					frequency: cleanStr(item.frequency, 100),
+					duration: cleanStr(item.duration, 100),
+					instructions: cleanStr(item.instructions, 200)
+				};
+			});
+			const status = body.status === "finalized" ? "finalized" : "draft";
+			const now = (/* @__PURE__ */ new Date()).toISOString();
+			const prescription = {
+				id: newId("rx"),
+				prescriptionNo: generatePrescriptionNo(db),
+				patientId: patient.id,
+				patientCode: patient.patientCode,
+				patientName: patient.fullName,
+				patientAge: cleanNum(body.patientAge, patient.age),
+				patientGender: cleanStr(body.patientGender, 20) || patient.gender,
+				consultationId: cleanStr(body.consultationId, 100),
+				date: cleanStr(body.date, 20) || todayDateStr(),
+				diagnosis: cleanStr(body.diagnosis, 800),
+				medicines,
+				testRecommendations: cleanStr(body.testRecommendations, 800),
+				testReportImages: safeScanImages(body.testReportImages),
+				followUpDate: cleanStr(body.followUpDate, 20),
+				notes: cleanStr(body.notes, 800),
+				status,
+				prescriberName: cleanStr(body.prescriberName, 140) || db.chamber_settings.providerName || user.name,
+				prescriberQualification: cleanStr(body.prescriberQualification, 180) || db.chamber_settings.qualification || user.qualification,
+				prescriberRegNo: cleanStr(body.prescriberRegNo, 80) || db.chamber_settings.regNo || user.regNo,
+				createdAt: now,
+				updatedAt: now,
+				finalizedAt: status === "finalized" ? now : null
+			};
+			db.prescriptions.push(prescription);
+			addAuditLog(db, user, "CREATE", "prescriptions", prescription.id, `প্রেসক্রিপশন ${status === "finalized" ? "চূড়ান্ত" : "খসড়া"}: ${prescription.prescriptionNo} (${patient.fullName})`);
+			await persistOfflineDb(db);
+			return prescription;
+		}
+		const rxIdMatch = path.match(/^\/api\/prescriptions\/([^/]+)$/);
+		if (method === "PUT" && rxIdMatch) {
+			const rxId = decodeURIComponent(rxIdMatch[1]);
+			const rx = db.prescriptions.find((p) => p.id === rxId);
+			if (!rx) throw new OfflineHttpError("প্রেসক্রিপশন পাওয়া যায়নি।", 404);
+			if (rx.status === "finalized") throw new OfflineHttpError("চূড়ান্তকৃত প্রেসক্রিপশন পরিবর্তন করা যাবে না। নতুন প্রেসক্রিপশন তৈরি করুন।", 400);
+			rx.medicines = (Array.isArray(body.medicines) ? body.medicines : rx.medicines).filter((m) => cleanStr(m?.name, 160)).slice(0, 40).map((m) => {
+				const item = m;
+				return {
+					name: cleanStr(item.name, 160),
+					strength: cleanStr(item.strength, 60),
+					dosage: cleanStr(item.dosage, 100),
+					route: cleanStr(item.route, 60),
+					frequency: cleanStr(item.frequency, 100),
+					duration: cleanStr(item.duration, 100),
+					instructions: cleanStr(item.instructions, 200)
+				};
+			});
+			rx.diagnosis = cleanStr(body.diagnosis, 800);
+			rx.testRecommendations = cleanStr(body.testRecommendations, 800);
+			if (body.testReportImages !== void 0) rx.testReportImages = safeScanImages(body.testReportImages);
+			rx.followUpDate = cleanStr(body.followUpDate, 20);
+			rx.notes = cleanStr(body.notes, 800);
+			rx.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+			if (body.status === "finalized") {
+				rx.status = "finalized";
+				rx.finalizedAt = (/* @__PURE__ */ new Date()).toISOString();
+			}
+			addAuditLog(db, user, "UPDATE", "prescriptions", rx.id, `প্রেসক্রিপশন হালনাগাদ (${rx.status}): ${rx.prescriptionNo}`);
+			await persistOfflineDb(db);
+			return rx;
+		}
+		if (method === "GET" && path === "/api/appointments") {
+			const date = cleanStr(query.get("date"), 20);
+			let list = db.appointments;
+			if (date) list = list.filter((a) => a.date === date);
+			return { items: [...list].sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time)) };
+		}
+		if (method === "POST" && path === "/api/appointments") {
+			const patientName = cleanStr(body.patientName, 160);
+			const mobile = cleanStr(body.mobile, 24);
+			const date = cleanStr(body.date, 20);
+			if (!patientName || !date) throw new OfflineHttpError("রোগীর নাম এবং অ্যাপয়েন্টমেন্টের তারিখ দিন।", 400);
+			const now = (/* @__PURE__ */ new Date()).toISOString();
+			const apt = {
+				id: newId("apt"),
+				patientId: cleanStr(body.patientId, 100),
+				patientName,
+				mobile,
+				date,
+				time: cleanStr(body.time, 20) || "10:00",
+				status: [
+					"Scheduled",
+					"Completed",
+					"Cancelled",
+					"No Show"
+				].includes(String(body.status)) ? body.status : "Scheduled",
+				followUpDate: cleanStr(body.followUpDate, 20),
+				notes: cleanStr(body.notes, 500),
+				createdAt: now,
+				updatedAt: now
+			};
+			db.appointments.push(apt);
+			addAuditLog(db, user, "CREATE", "appointments", apt.id, `নতুন অ্যাপয়েন্টমেন্ট: ${apt.patientName} (${apt.date})`);
+			await persistOfflineDb(db);
+			return apt;
+		}
+		const aptIdMatch = path.match(/^\/api\/appointments\/([^/]+)$/);
+		if (aptIdMatch) {
+			const aptId = decodeURIComponent(aptIdMatch[1]);
+			if (method === "PUT") {
+				const apt = db.appointments.find((a) => a.id === aptId);
+				if (!apt) throw new OfflineHttpError("অ্যাপয়েন্টমেন্ট পাওয়া যায়নি।", 404);
+				if ([
+					"Scheduled",
+					"Completed",
+					"Cancelled",
+					"No Show"
+				].includes(String(body.status))) apt.status = body.status;
+				if (body.date) apt.date = cleanStr(body.date, 20);
+				if (body.time) apt.time = cleanStr(body.time, 20);
+				if (body.notes !== void 0) apt.notes = cleanStr(body.notes, 500);
+				apt.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+				addAuditLog(db, user, "UPDATE", "appointments", apt.id, `অ্যাপয়েন্টমেন্ট স্ট্যাটাস: ${apt.patientName} → ${apt.status}`);
+				await persistOfflineDb(db);
+				return apt;
+			}
+			if (method === "DELETE") {
+				requireOfflineAdmin(user);
+				const idx = db.appointments.findIndex((a) => a.id === aptId);
+				if (idx === -1) throw new OfflineHttpError("অ্যাপয়েন্টমেন্ট পাওয়া যায়নি।", 404);
+				const [removed] = db.appointments.splice(idx, 1);
+				addAuditLog(db, user, "DELETE", "appointments", removed.id, `অ্যাপয়েন্টমেন্ট মুছে ফেলা: ${removed.patientName}`);
+				await persistOfflineDb(db);
+				return { ok: true };
+			}
+		}
+		if (method === "GET" && path === "/api/medicines") {
+			const q = cleanStr(query.get("q"), 120).toLowerCase();
+			let list = db.medicines;
+			if (q) list = list.filter((m) => m.brandName.toLowerCase().includes(q) || m.genericName.toLowerCase().includes(q) || m.medicineCode.toLowerCase().includes(q) || m.manufacturer.toLowerCase().includes(q));
+			return {
+				items: [...list].sort((a, b) => a.brandName.localeCompare(b.brandName)),
+				batches: db.medicine_batches
+			};
+		}
+		if (method === "POST" && path === "/api/medicines") {
+			const brandName = cleanStr(body.brandName, 160);
+			const genericName = cleanStr(body.genericName, 160);
+			if (!brandName) throw new OfflineHttpError("ওষুধের ব্র্যান্ড নাম আবশ্যক।", 400);
+			const purchasePrice = Math.max(0, cleanNum(body.purchasePrice, 0));
+			const sellingPrice = Math.max(0, cleanNum(body.sellingPrice, 0));
+			const initialStock = Math.max(0, Math.floor(cleanNum(body.currentStock, 0)));
+			const minStockLevel = Math.max(0, Math.floor(cleanNum(body.minStockLevel, 10)));
+			const batchNumber = cleanStr(body.batchNumber, 80);
+			const expiryDate = cleanStr(body.expiryDate, 20);
+			if (initialStock > 0 && (!batchNumber || !expiryDate)) throw new OfflineHttpError("প্রাথমিক স্টক থাকলে ব্যাচ নম্বর এবং মেয়াদোত্তীর্ণের তারিখ দিতে হবে।", 400);
+			const now = (/* @__PURE__ */ new Date()).toISOString();
+			const med = {
+				id: newId("med"),
+				medicineCode: generateMedicineCode(db),
+				brandName,
+				genericName,
+				manufacturer: cleanStr(body.manufacturer, 160),
+				category: cleanStr(body.category, 80) || "সাধারণ",
+				strength: cleanStr(body.strength, 60),
+				dosageForm: cleanStr(body.dosageForm, 60) || "Tablet",
+				purchasePrice,
+				sellingPrice,
+				currentStock: initialStock,
+				minStockLevel,
+				supplierName: cleanStr(body.supplierName, 160),
+				supplierContact: cleanStr(body.supplierContact, 60),
+				recalled: Boolean(body.recalled),
+				createdAt: now,
+				updatedAt: now
+			};
+			db.medicines.push(med);
+			if (initialStock > 0) db.medicine_batches.push({
+				id: newId("bat"),
+				medicineId: med.id,
+				brandName: med.brandName,
+				genericName: med.genericName,
+				batchNumber,
+				quantity: initialStock,
+				purchasePrice,
+				sellingPrice,
+				expiryDate,
+				supplierId: "",
+				supplierName: med.supplierName,
+				recalled: med.recalled,
+				createdAt: now,
+				updatedAt: now
+			});
+			addAuditLog(db, user, "CREATE", "medicines", med.id, `নতুন ওষুধ সংযোজন: ${med.brandName} (${med.medicineCode})`);
+			await persistOfflineDb(db);
+			return med;
+		}
+		const medIdMatch = path.match(/^\/api\/medicines\/([^/]+)$/);
+		if (medIdMatch) {
+			const medId = decodeURIComponent(medIdMatch[1]);
+			if (method === "PUT") {
+				const med = db.medicines.find((m) => m.id === medId);
+				if (!med) throw new OfflineHttpError("ওষুধ পাওয়া যায়নি।", 404);
+				med.brandName = cleanStr(body.brandName, 160) || med.brandName;
+				med.genericName = cleanStr(body.genericName, 160);
+				med.manufacturer = cleanStr(body.manufacturer, 160);
+				med.category = cleanStr(body.category, 80);
+				med.strength = cleanStr(body.strength, 60);
+				med.dosageForm = cleanStr(body.dosageForm, 60);
+				med.purchasePrice = Math.max(0, cleanNum(body.purchasePrice, med.purchasePrice));
+				med.sellingPrice = Math.max(0, cleanNum(body.sellingPrice, med.sellingPrice));
+				med.minStockLevel = Math.max(0, Math.floor(cleanNum(body.minStockLevel, med.minStockLevel)));
+				med.supplierName = cleanStr(body.supplierName, 160);
+				med.supplierContact = cleanStr(body.supplierContact, 60);
+				if (typeof body.recalled === "boolean") {
+					med.recalled = body.recalled;
+					for (const b of db.medicine_batches.filter((x) => x.medicineId === med.id)) b.recalled = med.recalled;
+				}
+				recalcMedicineStock(db, med.id);
+				addAuditLog(db, user, "UPDATE", "medicines", med.id, `ওষুধের তথ্য হালনাগাদ: ${med.brandName}`);
+				await persistOfflineDb(db);
+				return med;
+			}
+			if (method === "DELETE") {
+				requireOfflineAdmin(user);
+				const idx = db.medicines.findIndex((m) => m.id === medId);
+				if (idx === -1) throw new OfflineHttpError("ওষুধ পাওয়া যায়নি।", 404);
+				const med = db.medicines[idx];
+				if (med.currentStock > 0 || db.sale_items.some((s) => s.medicineId === med.id)) throw new OfflineHttpError("স্টক থাকা বা বিক্রয়ের রেকর্ডযুক্ত ওষুধ মুছে ফেলা যাবে না।", 400);
+				db.medicines.splice(idx, 1);
+				db.medicine_batches = db.medicine_batches.filter((b) => b.medicineId !== med.id);
+				addAuditLog(db, user, "DELETE", "medicines", med.id, `ওষুধ মুছে ফেলা: ${med.brandName}`);
+				await persistOfflineDb(db);
+				return { ok: true };
+			}
+		}
+		if (method === "POST" && path === "/api/medicine-batches") {
+			const med = db.medicines.find((m) => m.id === body.medicineId);
+			if (!med) throw new OfflineHttpError("ওষুধ পাওয়া যায়নি।", 404);
+			const batchNumber = cleanStr(body.batchNumber, 80);
+			const expiryDate = cleanStr(body.expiryDate, 20);
+			const quantity = Math.floor(cleanNum(body.quantity, 0));
+			if (!batchNumber || !expiryDate || quantity <= 0) throw new OfflineHttpError("সঠিক ব্যাচ নম্বর, মেয়াদোত্তীর্ণের তারিখ এবং পরিমাণ দিন।", 400);
+			const now = (/* @__PURE__ */ new Date()).toISOString();
+			const batch = {
+				id: newId("bat"),
+				medicineId: med.id,
+				brandName: med.brandName,
+				genericName: med.genericName,
+				batchNumber,
+				quantity,
+				purchasePrice: Math.max(0, cleanNum(body.purchasePrice, med.purchasePrice)),
+				sellingPrice: Math.max(0, cleanNum(body.sellingPrice, med.sellingPrice)),
+				expiryDate,
+				supplierId: cleanStr(body.supplierId, 100),
+				supplierName: cleanStr(body.supplierName, 160) || med.supplierName,
+				recalled: false,
+				createdAt: now,
+				updatedAt: now
+			};
+			db.medicine_batches.push(batch);
+			recalcMedicineStock(db, med.id);
+			addAuditLog(db, user, "CREATE", "medicine_batches", batch.id, `নতুন ব্যাচ: ${med.brandName} [${batch.batchNumber}] (+${quantity})`);
+			await persistOfflineDb(db);
+			return batch;
+		}
+		if (method === "GET" && path === "/api/sales") return { items: [...db.sales].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()).map((s) => ({
+			...s,
+			items: db.sale_items.filter((i) => i.saleId === s.id)
+		})) };
+		if (method === "POST" && path === "/api/sales") {
+			const rawItems = Array.isArray(body.items) ? body.items : [];
+			if (!rawItems.length) throw new OfflineHttpError("কমপক্ষে একটি ওষুধ বিলে যোগ করুন।", 400);
+			const validatedLines = [];
+			const aggregatedByBatch = /* @__PURE__ */ new Map();
+			for (const rawLine of rawItems) {
+				const line = rawLine;
+				const batchId = cleanStr(line?.batchId, 100);
+				const qty = Math.floor(cleanNum(line?.quantity, 0));
+				if (!batchId || qty <= 0) throw new OfflineHttpError("ব্যাচ ও সঠিক পরিমাণ নির্বাচন করুন।", 400);
+				const batch = db.medicine_batches.find((b) => b.id === batchId);
+				if (!batch) throw new OfflineHttpError("নির্বাচিত ওষুধের ব্যাচ পাওয়া যায়নি।", 404);
+				const med = db.medicines.find((m) => m.id === batch.medicineId);
+				if (!med) throw new OfflineHttpError("ওষুধের তথ্য পাওয়া যায়নি।", 404);
+				if (med.recalled || batch.recalled) throw new OfflineHttpError(`${med.brandName} (ব্যাচ: ${batch.batchNumber}) রিকল করা হয়েছে — বিক্রয় নিষিদ্ধ।`, 400);
+				if (daysUntilDate(batch.expiryDate) < 0) throw new OfflineHttpError(`${med.brandName} (ব্যাচ: ${batch.batchNumber}) মেয়াদোত্তীর্ণ — বিক্রয় নিষিদ্ধ।`, 400);
+				const requestedTotal = (aggregatedByBatch.get(batch.id) || 0) + qty;
+				if (requestedTotal > batch.quantity) throw new OfflineHttpError(`${med.brandName} (ব্যাচ: ${batch.batchNumber})-এর পর্যাপ্ত স্টক নেই। মজুত আছে: ${batch.quantity}।`, 400);
+				aggregatedByBatch.set(batch.id, requestedTotal);
+				const unitPrice = Math.max(0, cleanNum(batch.sellingPrice, med.sellingPrice));
+				validatedLines.push({
+					med,
+					batch,
+					quantity: qty,
+					unitPrice,
+					totalPrice: Number((unitPrice * qty).toFixed(2))
+				});
+			}
+			const subtotal = Number(validatedLines.reduce((sum, l) => sum + l.totalPrice, 0).toFixed(2));
+			const discount = Math.min(subtotal, Math.max(0, cleanNum(body.discount, 0)));
+			const total = Number(Math.max(0, subtotal - discount).toFixed(2));
+			const rawMethod = cleanStr(body.paymentMethod, 60);
+			const paymentMethod = ALLOWED_PAYMENT_METHODS.includes(rawMethod) ? rawMethod : "নগদ (Cash)";
+			const paidAmount = paymentMethod === "বাকি (Due)" ? Math.min(total, Math.max(0, cleanNum(body.paidAmount, 0))) : total;
+			const dueAmount = Number(Math.max(0, total - paidAmount).toFixed(2));
+			const now = (/* @__PURE__ */ new Date()).toISOString();
+			const date = cleanStr(body.date, 20) || todayDateStr();
+			const saleId = newId("sale");
+			const invoiceNo = generateInvoiceNo(db);
+			const sale = {
+				id: saleId,
+				invoiceNo,
+				patientId: cleanStr(body.patientId, 100),
+				patientName: cleanStr(body.patientName, 160) || "সাধারণ ক্রেতা",
+				mobile: cleanStr(body.mobile, 24),
+				date,
+				subtotal,
+				discount,
+				total,
+				paymentMethod,
+				paidAmount,
+				dueAmount,
+				soldBy: user.id,
+				soldByName: user.name,
+				notes: cleanStr(body.notes, 400),
+				createdAt: now
+			};
+			db.sales.push(sale);
+			const createdItems = [];
+			for (const l of validatedLines) {
+				l.batch.quantity -= l.quantity;
+				l.batch.updatedAt = now;
+				recalcMedicineStock(db, l.med.id);
+				const item = {
+					id: newId("sitm"),
+					saleId,
+					invoiceNo,
+					medicineId: l.med.id,
+					batchId: l.batch.id,
+					batchNumber: l.batch.batchNumber,
+					brandName: l.med.brandName,
+					genericName: l.med.genericName,
+					strength: l.med.strength,
+					quantity: l.quantity,
+					unitPrice: l.unitPrice,
+					totalPrice: l.totalPrice,
+					expiryDate: l.batch.expiryDate,
+					createdAt: now
+				};
+				db.sale_items.push(item);
+				createdItems.push(item);
+			}
+			if (paidAmount > 0) db.payments.push({
+				id: newId("pay"),
+				date,
+				type: "income",
+				category: "medicine_sale",
+				referenceId: saleId,
+				referenceLabel: `ইনভয়েস ${invoiceNo} (${sale.patientName})`,
+				amount: paidAmount,
+				paymentMethod,
+				notes: "ওষুধ বিক্রয়",
+				createdBy: user.id,
+				createdAt: now
+			});
+			addAuditLog(db, user, "CREATE", "sales", saleId, `ওষুধ বিক্রয়: ${invoiceNo}, মোট: ৳${total}, ক্রেতা: ${sale.patientName}`);
+			await persistOfflineDb(db);
+			return {
+				...sale,
+				items: createdItems
+			};
+		}
+		if (method === "GET" && path === "/api/suppliers") return { items: [...db.suppliers].sort((a, b) => a.name.localeCompare(b.name)) };
+		if (method === "POST" && path === "/api/suppliers") {
+			const name = cleanStr(body.name, 160);
+			if (!name) throw new OfflineHttpError("সরবরাহকারীর নাম আবশ্যক।", 400);
+			const now = (/* @__PURE__ */ new Date()).toISOString();
+			const sup = {
+				id: newId("sup"),
+				name,
+				companyName: cleanStr(body.companyName, 160),
+				mobile: cleanStr(body.mobile, 24),
+				address: cleanStr(body.address, 400),
+				email: cleanStr(body.email, 160),
+				totalPurchaseAmount: 0,
+				outstandingPayments: Math.max(0, cleanNum(body.outstandingPayments, 0)),
+				notes: cleanStr(body.notes, 500),
+				createdAt: now,
+				updatedAt: now
+			};
+			db.suppliers.push(sup);
+			addAuditLog(db, user, "CREATE", "suppliers", sup.id, `নতুন সরবরাহকারী: ${sup.name}`);
+			await persistOfflineDb(db);
+			return sup;
+		}
+		const supPayMatch = path.match(/^\/api\/suppliers\/([^/]+)\/pay$/);
+		if (method === "POST" && supPayMatch) {
+			const supId = decodeURIComponent(supPayMatch[1]);
+			const sup = db.suppliers.find((s) => s.id === supId);
+			if (!sup) throw new OfflineHttpError("সরবরাহকারী পাওয়া যায়নি।", 404);
+			const amount = Math.min(sup.outstandingPayments, Math.max(0, cleanNum(body.amount, 0)));
+			if (amount <= 0) throw new OfflineHttpError("সঠিক পরিশোধের পরিমাণ দিন।", 400);
+			const date = cleanStr(body.date, 20) || todayDateStr();
+			const now = (/* @__PURE__ */ new Date()).toISOString();
+			sup.outstandingPayments = Number(Math.max(0, sup.outstandingPayments - amount).toFixed(2));
+			sup.updatedAt = now;
+			db.expenses.push({
+				id: newId("exp"),
+				date,
+				category: "medicine_purchase",
+				title: `সরবরাহকারী বকেয়া পরিশোধ: ${sup.name}`,
+				amount,
+				paymentMethod: cleanStr(body.paymentMethod, 60) || "নগদ (Cash)",
+				referenceId: sup.id,
+				notes: cleanStr(body.notes, 400),
+				createdBy: user.id,
+				createdAt: now
+			});
+			addAuditLog(db, user, "PAYMENT", "suppliers", sup.id, `বকেয়া পরিশোধ: ${sup.name}, ৳${amount}`);
+			await persistOfflineDb(db);
+			return sup;
+		}
+		const supIdMatch = path.match(/^\/api\/suppliers\/([^/]+)$/);
+		if (method === "PUT" && supIdMatch) {
+			const supId = decodeURIComponent(supIdMatch[1]);
+			const sup = db.suppliers.find((s) => s.id === supId);
+			if (!sup) throw new OfflineHttpError("সরবরাহকারী পাওয়া যায়নি।", 404);
+			sup.name = cleanStr(body.name, 160) || sup.name;
+			sup.companyName = cleanStr(body.companyName, 160);
+			sup.mobile = cleanStr(body.mobile, 24);
+			sup.address = cleanStr(body.address, 400);
+			sup.email = cleanStr(body.email, 160);
+			sup.notes = cleanStr(body.notes, 500);
+			sup.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+			addAuditLog(db, user, "UPDATE", "suppliers", sup.id, `সরবরাহকারী হালনাগাদ: ${sup.name}`);
+			await persistOfflineDb(db);
+			return sup;
+		}
+		if (method === "GET" && path === "/api/purchases") return { items: [...db.purchases].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()) };
+		if (method === "POST" && path === "/api/purchases") {
+			const sup = db.suppliers.find((s) => s.id === body.supplierId);
+			if (!sup) throw new OfflineHttpError("সরবরাহকারী নির্বাচন করুন।", 400);
+			const rawItems = Array.isArray(body.items) ? body.items : [];
+			if (!rawItems.length) throw new OfflineHttpError("কমপক্ষে একটি ওষুধ ক্রয়ের তালিকায় যোগ করুন।", 400);
+			const now = (/* @__PURE__ */ new Date()).toISOString();
+			const date = cleanStr(body.date, 20) || todayDateStr();
+			const items = [];
+			for (const rawItem of rawItems) {
+				const r = rawItem;
+				const med = db.medicines.find((m) => m.id === r.medicineId);
+				if (!med) throw new OfflineHttpError("সঠিক ওষুধ নির্বাচন করুন।", 400);
+				const qty = Math.floor(cleanNum(r.quantity, 0));
+				const unitCost = Math.max(0, cleanNum(r.unitCost, med.purchasePrice));
+				const sellingPrice = Math.max(0, cleanNum(r.sellingPrice, med.sellingPrice));
+				const batchNumber = cleanStr(r.batchNumber, 80);
+				const expiryDate = cleanStr(r.expiryDate, 20);
+				if (qty <= 0 || !batchNumber || !expiryDate) throw new OfflineHttpError("প্রতিটি ওষুধের ব্যাচ নম্বর, মেয়াদোত্তীর্ণের তারিখ ও পরিমাণ দিন।", 400);
+				items.push({
+					medicineId: med.id,
+					brandName: med.brandName,
+					genericName: med.genericName,
+					batchNumber,
+					quantity: qty,
+					unitCost,
+					sellingPrice,
+					expiryDate,
+					lineTotal: Number((qty * unitCost).toFixed(2))
+				});
+			}
+			const totalAmount = Number(items.reduce((s, i) => s + i.lineTotal, 0).toFixed(2));
+			const paidAmount = Math.min(totalAmount, Math.max(0, cleanNum(body.paidAmount, totalAmount)));
+			const dueAmount = Number(Math.max(0, totalAmount - paidAmount).toFixed(2));
+			const purchaseNo = generatePurchaseNo(db);
+			const purchaseId = newId("pur");
+			const purchase = {
+				id: purchaseId,
+				purchaseNo,
+				supplierId: sup.id,
+				supplierName: sup.name,
+				date,
+				items,
+				totalAmount,
+				paidAmount,
+				dueAmount,
+				paymentMethod: cleanStr(body.paymentMethod, 60) || "নগদ (Cash)",
+				notes: cleanStr(body.notes, 500),
+				createdBy: user.id,
+				createdAt: now
+			};
+			db.purchases.push(purchase);
+			for (const item of items) {
+				const med = db.medicines.find((m) => m.id === item.medicineId);
+				med.purchasePrice = item.unitCost;
+				med.sellingPrice = item.sellingPrice;
+				med.supplierName = sup.name;
+				med.supplierContact = sup.mobile;
+				const existingBatch = db.medicine_batches.find((b) => b.medicineId === med.id && b.batchNumber === item.batchNumber);
+				if (existingBatch) {
+					existingBatch.quantity += item.quantity;
+					existingBatch.purchasePrice = item.unitCost;
+					existingBatch.sellingPrice = item.sellingPrice;
+					existingBatch.expiryDate = item.expiryDate;
+					existingBatch.updatedAt = now;
+				} else db.medicine_batches.push({
+					id: newId("bat"),
+					medicineId: med.id,
+					brandName: med.brandName,
+					genericName: med.genericName,
+					batchNumber: item.batchNumber,
+					quantity: item.quantity,
+					purchasePrice: item.unitCost,
+					sellingPrice: item.sellingPrice,
+					expiryDate: item.expiryDate,
+					supplierId: sup.id,
+					supplierName: sup.name,
+					recalled: false,
+					createdAt: now,
+					updatedAt: now
+				});
+				recalcMedicineStock(db, med.id);
+			}
+			sup.totalPurchaseAmount = Number((sup.totalPurchaseAmount + totalAmount).toFixed(2));
+			sup.outstandingPayments = Number((sup.outstandingPayments + dueAmount).toFixed(2));
+			sup.updatedAt = now;
+			if (paidAmount > 0) db.expenses.push({
+				id: newId("exp"),
+				date,
+				category: "medicine_purchase",
+				title: `ওষুধ ক্রয় (${purchaseNo}) — ${sup.name}`,
+				amount: paidAmount,
+				paymentMethod: purchase.paymentMethod,
+				referenceId: purchaseId,
+				notes: purchase.notes,
+				createdBy: user.id,
+				createdAt: now
+			});
+			addAuditLog(db, user, "CREATE", "purchases", purchaseId, `ওষুধ ক্রয়: ${purchaseNo}, মোট: ৳${totalAmount}, পরিশোধ: ৳${paidAmount}`);
+			await persistOfflineDb(db);
+			return purchase;
+		}
+		if (method === "GET" && path === "/api/accounts") {
+			const fromDate = cleanStr(query.get("fromDate"), 20);
+			const toDate = cleanStr(query.get("toDate"), 20);
+			const inRange = (d) => {
+				const day = d.slice(0, 10);
+				if (fromDate && day < fromDate) return false;
+				if (toDate && day > toDate) return false;
+				return true;
+			};
+			const consultationIncome = db.consultations.filter((c) => inRange(c.consultationDate)).reduce((sum, c) => sum + cleanNum(c.consultationFee), 0);
+			const salesIncome = db.sales.filter((s) => inRange(s.date)).reduce((sum, s) => sum + cleanNum(s.total), 0);
+			const otherIncomeItems = db.payments.filter((p) => p.type === "income" && p.category === "other_income" && inRange(p.date));
+			const otherIncome = otherIncomeItems.reduce((sum, p) => sum + cleanNum(p.amount), 0);
+			const expenses = db.expenses.filter((e) => inRange(e.date)).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+			const totalExpenses = expenses.reduce((sum, e) => sum + cleanNum(e.amount), 0);
+			const totalRevenue = consultationIncome + salesIncome + otherIncome;
+			return {
+				consultationIncome,
+				salesIncome,
+				otherIncome,
+				totalRevenue,
+				totalExpenses,
+				netProfit: totalRevenue - totalExpenses,
+				supplierDueTotal: db.suppliers.reduce((sum, s) => sum + cleanNum(s.outstandingPayments), 0),
+				customerDueTotal: db.sales.reduce((sum, s) => sum + cleanNum(s.dueAmount), 0),
+				expenses,
+				otherIncomeItems
+			};
+		}
+		if (method === "POST" && path === "/api/expenses") {
+			const title = cleanStr(body.title, 180);
+			const amount = Math.max(0, cleanNum(body.amount, 0));
+			const rawCat = String(body.category || "");
+			const category = ALLOWED_EXPENSE_CATEGORIES.includes(rawCat) ? rawCat : "other";
+			if (!title || amount <= 0) throw new OfflineHttpError("খরচের বিবরণ এবং সঠিক টাকার পরিমাণ দিন।", 400);
+			const now = (/* @__PURE__ */ new Date()).toISOString();
+			const exp = {
+				id: newId("exp"),
+				date: cleanStr(body.date, 20) || todayDateStr(),
+				category,
+				title,
+				amount,
+				paymentMethod: cleanStr(body.paymentMethod, 60) || "নগদ (Cash)",
+				referenceId: "",
+				notes: cleanStr(body.notes, 500),
+				createdBy: user.id,
+				createdAt: now
+			};
+			db.expenses.push(exp);
+			addAuditLog(db, user, "CREATE", "expenses", exp.id, `নতুন খরচ: ${exp.title} (৳${amount})`);
+			await persistOfflineDb(db);
+			return exp;
+		}
+		if (method === "POST" && path === "/api/payments/other-income") {
+			const label = cleanStr(body.referenceLabel, 180);
+			const amount = Math.max(0, cleanNum(body.amount, 0));
+			if (!label || amount <= 0) throw new OfflineHttpError("আয়ের বিবরণ এবং সঠিক টাকার পরিমাণ দিন।", 400);
+			const now = (/* @__PURE__ */ new Date()).toISOString();
+			const payment = {
+				id: newId("pay"),
+				date: cleanStr(body.date, 20) || todayDateStr(),
+				type: "income",
+				category: "other_income",
+				referenceId: "",
+				referenceLabel: label,
+				amount,
+				paymentMethod: cleanStr(body.paymentMethod, 60) || "নগদ (Cash)",
+				notes: cleanStr(body.notes, 400),
+				createdBy: user.id,
+				createdAt: now
+			};
+			db.payments.push(payment);
+			addAuditLog(db, user, "CREATE", "payments", payment.id, `অন্যান্য আয়: ${label} (৳${amount})`);
+			await persistOfflineDb(db);
+			return payment;
+		}
+		const expIdMatch = path.match(/^\/api\/expenses\/([^/]+)$/);
+		if (method === "DELETE" && expIdMatch) {
+			requireOfflineAdmin(user);
+			const expId = decodeURIComponent(expIdMatch[1]);
+			const idx = db.expenses.findIndex((e) => e.id === expId);
+			if (idx === -1) throw new OfflineHttpError("খরচের রেকর্ড পাওয়া যায়নি।", 404);
+			const [removed] = db.expenses.splice(idx, 1);
+			addAuditLog(db, user, "DELETE", "expenses", removed.id, `খরচ মুছে ফেলা: ${removed.title}`);
+			await persistOfflineDb(db);
+			return { ok: true };
+		}
+		if (method === "GET" && path === "/api/reports") {
+			const fromDate = cleanStr(query.get("fromDate"), 20);
+			const toDate = cleanStr(query.get("toDate"), 20);
+			const type = cleanStr(query.get("type"), 40);
+			const inRange = (d) => {
+				const day = (d || "").slice(0, 10);
+				if (fromDate && day < fromDate) return false;
+				if (toDate && day > toDate) return false;
+				return true;
+			};
+			if (type === "patients") return { items: db.patients.filter((p) => inRange(p.registeredAt)).map((p) => ({
+				...p,
+				...getPatientVisitStats(db, p.id)
+			})) };
+			if (type === "visits") return { items: db.consultations.filter((c) => inRange(c.consultationDate)) };
+			if (type === "sales") return { items: db.sales.filter((s) => inRange(s.date)).map((s) => ({
+				...s,
+				items: db.sale_items.filter((i) => i.saleId === s.id)
+			})) };
+			if (type === "stock") return { items: db.medicines };
+			if (type === "expired") return { items: db.medicine_batches.map((b) => ({
+				...b,
+				daysLeft: daysUntilDate(b.expiryDate)
+			})).filter((b) => b.daysLeft <= 90).sort((a, b) => a.daysLeft - b.daysLeft) };
+			if (type === "purchases") return { items: db.purchases.filter((p) => inRange(p.date)) };
+			if (type === "finance") {
+				const consultationIncome = db.consultations.filter((c) => inRange(c.consultationDate)).reduce((s, c) => s + cleanNum(c.consultationFee), 0);
+				const salesIncome = db.sales.filter((x) => inRange(x.date)).reduce((s, x) => s + cleanNum(x.total), 0);
+				const otherIncome = db.payments.filter((p) => p.type === "income" && p.category === "other_income" && inRange(p.date)).reduce((s, p) => s + cleanNum(p.amount), 0);
+				const expenses = db.expenses.filter((e) => inRange(e.date));
+				const totalExpenses = expenses.reduce((s, e) => s + cleanNum(e.amount), 0);
+				return {
+					summary: {
+						consultationIncome,
+						salesIncome,
+						otherIncome,
+						totalRevenue: consultationIncome + salesIncome + otherIncome,
+						totalExpenses,
+						netProfit: consultationIncome + salesIncome + otherIncome - totalExpenses
+					},
+					expenses
+				};
+			}
+			throw new OfflineHttpError("সঠিক রিপোর্ট ধরন নির্বাচন করুন।", 400);
+		}
+		if (method === "GET" && path === "/api/settings") return db.chamber_settings;
+		if (method === "PUT" && path === "/api/settings") {
+			requireOfflineAdmin(user);
+			const logoDataUrl = body.logoDataUrl !== void 0 ? safeLogoUrl(body.logoDataUrl) : db.chamber_settings.logoDataUrl;
+			db.chamber_settings = {
+				...db.chamber_settings,
+				nameBn: cleanStr(body.nameBn, 160) || "জনসেবা মেডিকেল হল",
+				nameEn: cleanStr(body.nameEn, 160) || "Janseba Medical Hall",
+				address: cleanStr(body.address, 400),
+				mobile: cleanStr(body.mobile, 40),
+				altContact: cleanStr(body.altContact, 40),
+				openingHours: cleanStr(body.openingHours, 160),
+				logoDataUrl,
+				providerName: cleanStr(body.providerName, 160),
+				qualification: cleanStr(body.qualification, 200) || "Diploma in Medical Faculty",
+				regNo: cleanStr(body.regNo, 80),
+				sessionTimeoutMinutes: Math.min(240, Math.max(5, Math.floor(cleanNum(body.sessionTimeoutMinutes, 30)))),
+				updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+			};
+			addAuditLog(db, user, "UPDATE", "chamber_settings", "default", "চেম্বারের তথ্য ও সেটিংস হালনাগাদ");
+			await persistOfflineDb(db);
+			return db.chamber_settings;
+		}
+		if (method === "GET" && path === "/api/users") {
+			requireOfflineAdmin(user);
+			return { items: db.users.map(sanitizeUser) };
+		}
+		if (method === "POST" && path === "/api/users") {
+			requireOfflineAdmin(user);
+			const name = cleanStr(body.name, 140);
+			const email = cleanStr(body.email, 160).toLowerCase();
+			const password = String(body.password || "");
+			const role = body.role === "admin" ? "admin" : "staff";
+			if (!name || !email || !email.includes("@") || password.length < 6) throw new OfflineHttpError("সঠিক নাম, ইমেইল এবং কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড দিন।", 400);
+			if (db.users.some((u) => u.email.toLowerCase() === email)) throw new OfflineHttpError("এই ইমেইল দিয়ে ইতিমধ্যে অ্যাকাউন্ট খোলা আছে।", 409);
+			const { hash, salt } = await hashPasswordOffline(password);
+			const now = (/* @__PURE__ */ new Date()).toISOString();
+			const newUser = {
+				id: newId("usr"),
+				name,
+				email,
+				role,
+				qualification: cleanStr(body.qualification, 160),
+				regNo: cleanStr(body.regNo, 80),
+				active: true,
+				passwordHash: hash,
+				passwordSalt: salt,
+				createdAt: now,
+				updatedAt: now
+			};
+			db.users.push(newUser);
+			addAuditLog(db, user, "CREATE", "users", newUser.id, `নতুন ব্যবহারকারী তৈরি: ${newUser.email} (${newUser.role})`);
+			await persistOfflineDb(db);
+			return sanitizeUser(newUser);
+		}
+		const userIdMatch = path.match(/^\/api\/users\/([^/]+)$/);
+		if (method === "PUT" && userIdMatch) {
+			requireOfflineAdmin(user);
+			const targetId = decodeURIComponent(userIdMatch[1]);
+			const target = db.users.find((u) => u.id === targetId);
+			if (!target) throw new OfflineHttpError("ব্যবহারকারী পাওয়া যায়নি।", 404);
+			if (body.name) target.name = cleanStr(body.name, 140);
+			if (body.role === "admin" || body.role === "staff") {
+				if (target.id === user.id && body.role !== "admin") throw new OfflineHttpError("নিজের অ্যাডমিন অধিকার বাতিল করা যাবে না।", 400);
+				target.role = body.role;
+			}
+			if (typeof body.active === "boolean") {
+				if (target.id === user.id && !body.active) throw new OfflineHttpError("নিজের অ্যাকাউন্ট নিষ্ক্রিয় করা যাবে না।", 400);
+				target.active = body.active;
+			}
+			if (body.newPassword) {
+				const pw = String(body.newPassword);
+				if (pw.length < 6) throw new OfflineHttpError("নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।", 400);
+				const { hash, salt } = await hashPasswordOffline(pw);
+				target.passwordHash = hash;
+				target.passwordSalt = salt;
+			}
+			target.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+			addAuditLog(db, user, "UPDATE", "users", target.id, `ব্যবহারকারী হালনাগাদ: ${target.email}`);
+			await persistOfflineDb(db);
+			return sanitizeUser(target);
+		}
+		if (method === "GET" && path === "/api/audit-logs") {
+			requireOfflineAdmin(user);
+			return { items: db.audit_logs.slice(0, 200) };
+		}
+		if (method === "GET" && path === "/api/backup") {
+			requireOfflineAdmin(user);
+			const now = (/* @__PURE__ */ new Date()).toISOString();
+			db.chamber_settings.lastBackupAt = now;
+			addAuditLog(db, user, "BACKUP", "database", "full", "সম্পূর্ণ ডাটাবেস ব্যাকআপ ডাউনলোড করা হয়েছে");
+			await persistOfflineDb(db);
+			return {
+				exportedAt: now,
+				app: "Janseba Medical Hall",
+				version: db.version,
+				collections: {
+					patients: db.patients,
+					consultations: db.consultations,
+					prescriptions: db.prescriptions,
+					appointments: db.appointments,
+					medicines: db.medicines,
+					medicine_batches: db.medicine_batches,
+					sales: db.sales,
+					sale_items: db.sale_items,
+					suppliers: db.suppliers,
+					purchases: db.purchases,
+					expenses: db.expenses,
+					payments: db.payments,
+					chamber_settings: db.chamber_settings,
+					audit_logs: db.audit_logs
+				}
+			};
+		}
+		if (method === "POST" && path === "/api/restore") {
+			requireOfflineAdmin(user);
+			const payload = body.collections;
+			if (!payload || typeof payload !== "object") throw new OfflineHttpError("সঠিক ব্যাকআপ JSON ফাইল নির্বাচন করুন।", 400);
+			const arrayKeys = [
+				"patients",
+				"consultations",
+				"prescriptions",
+				"appointments",
+				"medicines",
+				"medicine_batches",
+				"sales",
+				"sale_items",
+				"suppliers",
+				"purchases",
+				"expenses",
+				"payments",
+				"audit_logs"
+			];
+			for (const k of arrayKeys) if (payload[k] !== void 0 && !Array.isArray(payload[k])) throw new OfflineHttpError(`ব্যাকআপ ফাইলের '${k}' তথ্য সঠিক ফরম্যাটে নেই।`, 400);
+			for (const k of arrayKeys) if (Array.isArray(payload[k])) db[k] = payload[k];
+			if (payload.chamber_settings && typeof payload.chamber_settings === "object") db.chamber_settings = {
+				...db.chamber_settings,
+				...payload.chamber_settings,
+				updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+			};
+			addAuditLog(db, user, "RESTORE", "database", "full", "ব্যাকআপ ফাইল থেকে ডাটাবেস পুনরুদ্ধার করা হয়েছে");
+			await persistOfflineDb(db);
+			return {
+				ok: true,
+				restoredAt: (/* @__PURE__ */ new Date()).toISOString()
+			};
+		}
+		throw new OfflineHttpError(`অফলাইন এন্ডপয়েন্ট পাওয়া যায়নি: ${method} ${path}`, 404);
+	});
+}
+// src/api.ts
+var API_BASE_URL = "".replace(/\/+$/, "");
+var authToken = null;
+var onUnauthorizedHandler = null;
+function isOfflineMode() {
+	return Capacitor.isNativePlatform() && !API_BASE_URL;
+}
+function getApiUrl(path) {
+	if (/^https?:\/\//i.test(path)) return path;
+	return `${API_BASE_URL}${path.startsWith("/") ? path : `/${path}`}`;
+}
+function setAuthToken(token) {
+	authToken = token;
+}
+function setOnUnauthorized(handler) {
+	onUnauthorizedHandler = handler;
+}
+var ApiError = class extends Error {
+	constructor(message, status, data = {}) {
+		super(message);
+		this.status = status;
+		this.data = data;
+	}
+};
+async function apiRequest(url, options = {}) {
+	if (isOfflineMode()) try {
+		return await handleOfflineApiRequest(url, options, authToken);
+	} catch (err) {
+		if (err instanceof OfflineHttpError) {
+			if (err.status === 401 && onUnauthorizedHandler && !url.startsWith("/api/auth/login") && !url.startsWith("/api/auth/setup") && !url.startsWith("/api/auth/signup")) {
+				authToken = null;
+				onUnauthorizedHandler(err.message);
+			}
+			throw new ApiError(err.message, err.status, err.data);
+		}
+		throw new ApiError(err.message || "লোকাল ডাটাবেসে কাজটি সম্পন্ন করা যায়নি।", 500);
+	}
+	if (typeof navigator !== "undefined" && navigator.onLine === false) throw new ApiError("ইন্টারনেট সংযোগ নেই। অনুগ্রহ করে সংযোগ পরীক্ষা করে পুনরায় চেষ্টা করুন।", 0);
+	const headers = {
+		"Content-Type": "application/json",
+		...options.headers || {}
+	};
+	if (authToken) headers["Authorization"] = `Bearer ${authToken}`;
+	let res;
+	try {
+		res = await fetch(getApiUrl(url), {
+			...options,
+			headers
+		});
+	} catch {
+		throw new ApiError("সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি। ইন্টারনেট সংযোগ ও সার্ভার ঠিকানা যাচাই করুন।", 0);
+	}
+	const text = await res.text();
+	let json = {};
+	let isJson = false;
+	if (text) try {
+		json = JSON.parse(text);
+		isJson = true;
+	} catch {
+		json = {};
+		isJson = false;
+	}
+	if (!res.ok) {
+		const errMsg = typeof json.error === "string" ? json.error : "অনুরোধ সম্পন্ন করা যায়নি।";
+		if (res.status === 401 && onUnauthorizedHandler && !url.startsWith("/api/auth/login") && !url.startsWith("/api/auth/setup") && !url.startsWith("/api/auth/signup")) {
+			authToken = null;
+			onUnauthorizedHandler(errMsg);
+		}
+		throw new ApiError(errMsg, res.status, json);
+	}
+	if (!isJson) throw new ApiError(/^\s*</.test(text) ? "সার্ভারের ঠিকানা (VITE_API_BASE_URL) সঠিকভাবে সেট করা নেই। অনুগ্রহ করে লাইভ সার্ভার URL দিয়ে পুনরায় APK তৈরি করুন।" : "সার্ভার থেকে অপ্রত্যাশিত উত্তর পাওয়া গেছে।", 0);
+	return json;
+}
 // \0vite/preload-helper.js
 var scriptRel = "modulepreload";
 var assetsURL = function(dep) {
@@ -12961,11 +14625,11 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 };
 var __vitePreloadThunk = (factory, deps, importerUrl) => __vitePreload(factory, deps, importerUrl).then((thunk) => thunk?.());
 // node_modules/@capacitor/app/dist/esm/index.js
-var App$1 = registerPlugin("App", { web: () => __vitePreloadThunk(() => import("./web-CYz4kVGF.js").then((m) => () => new m.AppWeb()), []) });
+var App$1 = registerPlugin("App", { web: () => __vitePreloadThunk(() => import("./web-DccK87Oe.js").then((m) => () => new m.AppWeb()), []) });
 // node_modules/@capacitor/network/dist/esm/index.js
-var Network = registerPlugin("Network", { web: () => __vitePreloadThunk(() => import("./web-DZV3NTOs.js").then((m) => () => new m.NetworkWeb()), []) });
+var Network = registerPlugin("Network", { web: () => __vitePreloadThunk(() => import("./web-CTX0NG2G.js").then((m) => () => new m.NetworkWeb()), []) });
 // node_modules/@capacitor/splash-screen/dist/esm/index.js
-var SplashScreen = registerPlugin("SplashScreen", { web: () => __vitePreloadThunk(() => import("./web-D1nyHPh4.js").then((m) => () => new m.SplashScreenWeb()), []) });
+var SplashScreen = registerPlugin("SplashScreen", { web: () => __vitePreloadThunk(() => import("./web-AbPKhj51.js").then((m) => () => new m.SplashScreenWeb()), []) });
 // node_modules/@capacitor/status-bar/dist/esm/definitions.js
 var Style;
 (function(Style) {
@@ -69182,7 +70846,7 @@ function App() {
 		children: "জনসেবা মেডিকেল হল লোড হচ্ছে..."
 	});
 	if (!user || !settings) return /* @__PURE__ */ import_jsx_runtime.jsxs(import_jsx_runtime.Fragment, { children: [
-		!isOnline && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+		!isOnline && !isOfflineMode() && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 			className: "bg-amber-600 text-white text-xs font-medium px-4 py-2 flex items-center justify-center gap-2 no-print",
 			children: [/* @__PURE__ */ import_jsx_runtime.jsx(WifiOff, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "ইন্টারনেট সংযোগ বিচ্ছিন্ন। সংযোগ ফিরে এলে পুনরায় চেষ্টা করুন।" })]
 		}),
@@ -69337,7 +71001,7 @@ function App() {
 			/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 				className: "flex-1 lg:pl-64 flex flex-col min-w-0",
 				children: [
-					!isOnline && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+					!isOnline && !isOfflineMode() && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 						className: "bg-amber-600 text-white text-xs font-medium px-4 py-2 flex items-center justify-center gap-2 no-print",
 						children: [/* @__PURE__ */ import_jsx_runtime.jsx(WifiOff, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "ইন্টারনেট সংযোগ বিচ্ছিন্ন। নতুন তথ্য সংরক্ষণ করতে ইন্টারনেট চালু করুন।" })]
 					}),

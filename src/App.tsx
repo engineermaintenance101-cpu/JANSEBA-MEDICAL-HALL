@@ -27,7 +27,7 @@ import {
   Search,
   WifiOff,
 } from 'lucide-react';
-import { apiRequest, setAuthToken, setOnUnauthorized } from './api';
+import { apiRequest, isOfflineMode, setAuthToken, setOnUnauthorized } from './api';
 import {
   initNativeAndroidUI,
   subscribeAndroidBackButton,
@@ -302,7 +302,7 @@ export default function App() {
   if (!user || !settings) {
     return (
       <>
-        {!isOnline && (
+        {!isOnline && !isOfflineMode() && (
           <div className="bg-amber-600 text-white text-xs font-medium px-4 py-2 flex items-center justify-center gap-2 no-print">
             <WifiOff className="w-4 h-4 shrink-0" />
             <span>ইন্টারনেট সংযোগ বিচ্ছিন্ন। সংযোগ ফিরে এলে পুনরায় চেষ্টা করুন।</span>
@@ -482,7 +482,7 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
-        {!isOnline && (
+        {!isOnline && !isOfflineMode() && (
           <div className="bg-amber-600 text-white text-xs font-medium px-4 py-2 flex items-center justify-center gap-2 no-print">
             <WifiOff className="w-4 h-4 shrink-0" />
             <span>ইন্টারনেট সংযোগ বিচ্ছিন্ন। নতুন তথ্য সংরক্ষণ করতে ইন্টারনেট চালু করুন।</span>
