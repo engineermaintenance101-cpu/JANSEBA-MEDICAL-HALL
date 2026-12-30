@@ -19,6 +19,7 @@ import {
   addAuditLog,
   cleanNum,
   cleanStr,
+  clearActiveOfflineSession,
   createManualOrAutoSnapshot,
   daysUntilDate,
   generateInvoiceNo,
@@ -32,6 +33,7 @@ import {
   hashPasswordOffline,
   isValidBDMobile,
   listAutoBackupSnapshots,
+  loadActiveOfflineSession,
   newId,
   OfflineDatabaseSchema,
   OfflineDbUser,
@@ -42,11 +44,12 @@ import {
   safeLogoUrl,
   safeScanImages,
   sanitizeUser,
+  saveActiveOfflineSession,
   todayDateStr,
   verifyPasswordOffline,
 } from './offlineDb';
 
-// In-memory session store (never persisted in localStorage)
+// Session cache backed by IndexedDB (never localStorage or sessionStorage)
 interface OfflineSession {
   token: string;
   userId: string;
@@ -55,6 +58,30 @@ interface OfflineSession {
 }
 
 const offlineSessions = new Map<string, OfflineSession>();
+let sessionLoadedFromIdb = false;
+
+async function ensureOfflineSessionLoaded(): Promise<void> {
+  if (sessionLoadedFromIdb) return;
+  sessionLoadedFromIdb = true;
+  const saved = await loadActiveOfflineSession();
+  if (saved && saved.token && saved.userId) {
+    offlineSessions.set(saved.token, saved);
+  }
+}
+
+export async function getSavedOfflineSessionToken(): Promise<string | null> {
+  await ensureOfflineSessionLoaded();
+  const saved = await loadActiveOfflineSession();
+  if (!saved) return null;
+  offlineSessions.set(saved.token, saved);
+  return saved.token;
+}
+
+function getOfflineTimeoutMs(db: OfflineDatabaseSchema): number {
+  const mins = Number(db.chamber_settings.sessionTimeoutMinutes);
+  if (!Number.isFinite(mins) || mins <= 0) return 0;
+  return Math.max(5, mins) * 60 * 1000;
+}
 
 export class OfflineHttpError extends Error {
   status: number;
@@ -77,17 +104,25 @@ function requireOfflineAuth(
   if (!session) {
     throw new OfflineHttpError('সেশনের মেয়াদ শেষ হয়েছে। পুনরায় লগইন করুন।', 401);
   }
-  const timeoutMs = Math.max(5, db.chamber_settings.sessionTimeoutMinutes || 30) * 60 * 1000;
-  if (Date.now() - session.lastActiveAt > timeoutMs) {
+  const timeoutMs = getOfflineTimeoutMs(db);
+  if (timeoutMs > 0 && Date.now() - session.lastActiveAt > timeoutMs) {
     offlineSessions.delete(authToken);
+    void clearActiveOfflineSession();
     throw new OfflineHttpError('নিষ্ক্রিয়তার কারণে সেশনের মেয়াদ শেষ হয়েছে। পুনরায় লগইন করুন।', 401);
   }
   const user = db.users.find((u) => u.id === session.userId && u.active);
   if (!user) {
     offlineSessions.delete(authToken);
+    void clearActiveOfflineSession();
     throw new OfflineHttpError('ব্যবহারকারী অ্যাকাউন্টটি নিষ্ক্রিয় অথবা পাওয়া যায়নি।', 401);
   }
-  session.lastActiveAt = Date.now();
+  const nowMs = Date.now();
+  if (nowMs - session.lastActiveAt > 5 * 60 * 1000) {
+    session.lastActiveAt = nowMs;
+    void saveActiveOfflineSession(session);
+  } else {
+    session.lastActiveAt = nowMs;
+  }
   return { user, session };
 }
 
@@ -143,6 +178,7 @@ export async function handleOfflineApiRequest<T>(
   const body = parseBody(options.body);
 
   return runOfflineTx<T>(async (db) => {
+    await ensureOfflineSessionLoaded();
     // ======================== AUTH ========================
 
     if (method === 'GET' && path === '/api/auth/status') {
@@ -198,7 +234,9 @@ export async function handleOfflineApiRequest<T>(
       await persistOfflineDb(db);
 
       const token = randomHex(32);
-      offlineSessions.set(token, { token, userId: adminUser.id, lastActiveAt: Date.now(), createdAt: Date.now() });
+      const newSession: OfflineSession = { token, userId: adminUser.id, lastActiveAt: Date.now(), createdAt: Date.now() };
+      offlineSessions.set(token, newSession);
+      await saveActiveOfflineSession(newSession);
       return { token, user: sanitizeUser(adminUser), settings: db.chamber_settings } as T;
     }
 
@@ -251,7 +289,9 @@ export async function handleOfflineApiRequest<T>(
       await persistOfflineDb(db);
 
       const token = randomHex(32);
-      offlineSessions.set(token, { token, userId: newUser.id, lastActiveAt: Date.now(), createdAt: Date.now() });
+      const newSession: OfflineSession = { token, userId: newUser.id, lastActiveAt: Date.now(), createdAt: Date.now() };
+      offlineSessions.set(token, newSession);
+      await saveActiveOfflineSession(newSession);
       return { token, user: sanitizeUser(newUser), settings: db.chamber_settings } as T;
     }
 
@@ -270,13 +310,16 @@ export async function handleOfflineApiRequest<T>(
       await persistOfflineDb(db);
 
       const token = randomHex(32);
-      offlineSessions.set(token, { token, userId: user.id, lastActiveAt: Date.now(), createdAt: Date.now() });
+      const newSession: OfflineSession = { token, userId: user.id, lastActiveAt: Date.now(), createdAt: Date.now() };
+      offlineSessions.set(token, newSession);
+      await saveActiveOfflineSession(newSession);
       return { token, user: sanitizeUser(user), settings: db.chamber_settings } as T;
     }
 
     if (method === 'POST' && path === '/api/auth/logout') {
       const { user, session } = requireOfflineAuth(db, authToken);
       offlineSessions.delete(session.token);
+      await clearActiveOfflineSession();
       addAuditLog(db, user, 'LOGOUT', 'auth', user.id, `ব্যবহারকারী লগআউট করেছেন: ${user.email}`);
       await persistOfflineDb(db);
       return { ok: true } as T;
@@ -421,8 +464,8 @@ export async function handleOfflineApiRequest<T>(
       const allowDuplicate = Boolean(body.allowDuplicate);
 
       if (!fullName) throw new OfflineHttpError('রোগীর পূর্ণ নাম আবশ্যক।', 400);
-      if (!mobile || !isValidBDMobile(mobile)) {
-        throw new OfflineHttpError('সঠিক ১১ সংখ্যার বাংলাদেশি মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)।', 400);
+      if (mobile && !isValidBDMobile(mobile)) {
+        throw new OfflineHttpError('সঠিক ১১ সংখ্যার বাংলাদেশি মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX) অথবা ফাঁকা রাখুন।', 400);
       }
       if (altMobile && !isValidBDMobile(altMobile)) {
         throw new OfflineHttpError('বিকল্প মোবাইল নম্বরটি সঠিক নয়।', 400);
@@ -432,23 +475,25 @@ export async function handleOfflineApiRequest<T>(
         throw new OfflineHttpError('লিঙ্গ নির্বাচন করুন।', 400);
       }
 
-      const normalizedMobile = mobile.replace(/[\s\-+]/g, '');
-      const duplicate = db.patients.find(
-        (p) => p.mobile.replace(/[\s\-+]/g, '') === normalizedMobile
-      );
-      if (duplicate && duplicate.fullName.toLowerCase() === fullName.toLowerCase()) {
-        throw new OfflineHttpError(
-          `এই নাম ও মোবাইল নম্বরে রোগী ইতিমধ্যে নিবন্ধিত আছেন (ID: ${duplicate.patientCode})।`,
-          409,
-          { duplicatePatient: duplicate }
+      if (mobile) {
+        const normalizedMobile = mobile.replace(/[\s\-+]/g, '');
+        const duplicate = db.patients.find(
+          (p) => p.mobile && p.mobile.replace(/[\s\-+]/g, '') === normalizedMobile
         );
-      }
-      if (duplicate && !allowDuplicate) {
-        throw new OfflineHttpError(
-          `এই মোবাইল নম্বরে ইতিমধ্যে একজন রোগী নিবন্ধিত আছেন (${duplicate.fullName}, ID: ${duplicate.patientCode})। একই পরিবারের সদস্য হলে নিশ্চিত করে পুনরায় সংরক্ষণ করুন।`,
-          409,
-          { duplicateWarning: true, duplicatePatient: duplicate }
-        );
+        if (duplicate && duplicate.fullName.toLowerCase() === fullName.toLowerCase()) {
+          throw new OfflineHttpError(
+            `এই নাম ও মোবাইল নম্বরে রোগী ইতিমধ্যে নিবন্ধিত আছেন (ID: ${duplicate.patientCode})।`,
+            409,
+            { duplicatePatient: duplicate }
+          );
+        }
+        if (duplicate && !allowDuplicate) {
+          throw new OfflineHttpError(
+            `এই মোবাইল নম্বরে ইতিমধ্যে একজন রোগী নিবন্ধিত আছেন (${duplicate.fullName}, ID: ${duplicate.patientCode})। একই পরিবারের সদস্য হলে নিশ্চিত করে পুনরায় সংরক্ষণ করুন।`,
+            409,
+            { duplicateWarning: true, duplicatePatient: duplicate }
+          );
+        }
       }
 
       const now = new Date().toISOString();
@@ -527,8 +572,11 @@ export async function handleOfflineApiRequest<T>(
         const fullName = cleanStr(body.fullName, 160);
         const mobile = cleanStr(body.mobile, 24);
         const altMobile = cleanStr(body.altMobile, 24);
-        if (!fullName || !mobile || !isValidBDMobile(mobile)) {
-          throw new OfflineHttpError('সঠিক নাম এবং মোবাইল নম্বর দিন।', 400);
+        if (!fullName) {
+          throw new OfflineHttpError('রোগীর পূর্ণ নাম আবশ্যক।', 400);
+        }
+        if (mobile && !isValidBDMobile(mobile)) {
+          throw new OfflineHttpError('সঠিক ১১ সংখ্যার বাংলাদেশি মোবাইল নম্বর দিন অথবা ফাঁকা রাখুন।', 400);
         }
         if (altMobile && !isValidBDMobile(altMobile)) {
           throw new OfflineHttpError('বিকল্প মোবাইল নম্বরটি সঠিক নয়।', 400);
@@ -1536,7 +1584,11 @@ export async function handleOfflineApiRequest<T>(
         providerName: cleanStr(body.providerName, 160),
         qualification: cleanStr(body.qualification, 200) || 'Diploma in Medical Faculty',
         regNo: cleanStr(body.regNo, 80),
-        sessionTimeoutMinutes: Math.min(240, Math.max(5, Math.floor(cleanNum(body.sessionTimeoutMinutes, 30)))),
+        sessionTimeoutMinutes: (() => {
+          const val = Math.floor(cleanNum(body.sessionTimeoutMinutes, 0));
+          if (val <= 0) return 0;
+          return Math.min(43200, Math.max(5, val));
+        })(),
         updatedAt: new Date().toISOString(),
       };
       addAuditLog(db, user, 'UPDATE', 'chamber_settings', 'default', 'চেম্বারের তথ্য ও সেটিংস হালনাগাদ');

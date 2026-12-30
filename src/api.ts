@@ -40,15 +40,18 @@ export class ApiError extends Error {
 
 export async function apiRequest<T = unknown>(
   url: string,
-  options: RequestInit = {}
+  options: RequestInit & { silentUnauthorized?: boolean } = {}
 ): Promise<T> {
+  const { silentUnauthorized = false, ...fetchOptions } = options;
+
   if (isOfflineMode()) {
     try {
-      return await handleOfflineApiRequest<T>(url, options, authToken);
+      return await handleOfflineApiRequest<T>(url, fetchOptions, authToken);
     } catch (err) {
       if (err instanceof OfflineHttpError) {
         if (
           err.status === 401 &&
+          !silentUnauthorized &&
           onUnauthorizedHandler &&
           !url.startsWith('/api/auth/login') &&
           !url.startsWith('/api/auth/setup') &&
@@ -72,7 +75,7 @@ export async function apiRequest<T = unknown>(
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    ...((options.headers as Record<string, string>) || {}),
+    ...((fetchOptions.headers as Record<string, string>) || {}),
   };
   if (authToken) {
     headers['Authorization'] = `Bearer ${authToken}`;
@@ -81,7 +84,8 @@ export async function apiRequest<T = unknown>(
   let res: Response;
   try {
     res = await fetch(getApiUrl(url), {
-      ...options,
+      ...fetchOptions,
+      credentials: 'include',
       headers,
     });
   } catch {
@@ -111,6 +115,7 @@ export async function apiRequest<T = unknown>(
         : 'অনুরোধ সম্পন্ন করা যায়নি।';
     if (
       res.status === 401 &&
+      !silentUnauthorized &&
       onUnauthorizedHandler &&
       !url.startsWith('/api/auth/login') &&
       !url.startsWith('/api/auth/setup') &&

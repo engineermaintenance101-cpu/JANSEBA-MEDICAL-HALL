@@ -86,8 +86,13 @@ function PatientPicker({
             </span>
           </p>
           <p className="text-xs text-emerald-800">
-            বয়স: {formatNumberBn(selected.age)} বছর · {selected.gender} · মোবাইল:{' '}
-            <span className="font-mono">{selected.mobile}</span>
+            বয়স: {formatNumberBn(selected.age)} বছর · {selected.gender}
+            {selected.mobile ? (
+              <>
+                {' · মোবাইল: '}
+                <span className="font-mono">{selected.mobile}</span>
+              </>
+            ) : null}
           </p>
         </div>
         <button
@@ -127,7 +132,7 @@ function PatientPicker({
               <div>
                 <p className="text-sm font-semibold text-slate-900">{p.fullName}</p>
                 <p className="text-xs text-slate-500 font-mono">
-                  {p.patientCode} · {p.mobile}
+                  {p.patientCode}{p.mobile ? ` · ${p.mobile}` : ''}
                 </p>
               </div>
               <span className="text-xs text-emerald-700 font-medium">নির্বাচন</span>

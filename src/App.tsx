@@ -29,6 +29,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { apiRequest, isOfflineMode, setAuthToken, setOnUnauthorized } from './api';
+import { getSavedOfflineSessionToken } from './offline/offlineApi';
 import {
   initNativeAndroidUI,
   subscribeAndroidBackButton,
@@ -186,6 +187,31 @@ export default function App() {
               ? status.chamberNameEn
               : prev.nameEn,
         }));
+
+        // Automatically restore active session so users don't have to log in repeatedly
+        let shouldCheckMe = !isOfflineMode();
+        if (isOfflineMode()) {
+          const savedToken = await getSavedOfflineSessionToken();
+          if (savedToken) {
+            setAuthToken(savedToken);
+            shouldCheckMe = true;
+          }
+        }
+        if (shouldCheckMe) {
+          try {
+            const me = await apiRequest<{ user: AuthUser; settings: ChamberSettings }>(
+              '/api/auth/me',
+              { silentUnauthorized: true }
+            );
+            if (me && me.user && me.settings) {
+              setUser(me.user);
+              setSettings(me.settings);
+            }
+          } catch {
+            // No active session yet; show login screen quietly
+            setAuthToken(null);
+          }
+        }
       } catch (err) {
         notify('error', (err as Error).message || 'সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি।');
       } finally {
@@ -194,10 +220,12 @@ export default function App() {
     })();
   }, [notify]);
 
-  // Client-side idle session timeout synced with settings
+  // Client-side idle session timeout (disabled when sessionTimeoutMinutes <= 0)
   useEffect(() => {
     if (!user || !settings) return;
-    const timeoutMs = Math.max(5, settings.sessionTimeoutMinutes || 30) * 60 * 1000;
+    const mins = Number(settings.sessionTimeoutMinutes);
+    if (!Number.isFinite(mins) || mins <= 0) return;
+    const timeoutMs = Math.max(5, mins) * 60 * 1000;
     let timer = setTimeout(async () => {
       try {
         await apiRequest('/api/auth/logout', { method: 'POST' });
@@ -535,7 +563,7 @@ export default function App() {
                               {p.fullName}
                             </p>
                             <p className="text-xs text-slate-500 font-mono truncate">
-                              {p.patientCode} · {p.mobile}
+                              {p.patientCode}{p.mobile ? ` · ${p.mobile}` : ''}
                             </p>
                           </div>
                           <div className="text-right text-xs text-slate-600 shrink-0">

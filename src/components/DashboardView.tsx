@@ -338,7 +338,7 @@ export default function DashboardView({
                   <tr key={p.id} className="hover:bg-slate-50">
                     <td className="py-3 pr-4 font-mono text-xs text-slate-700">{p.patientCode}</td>
                     <td className="py-3 pr-4 font-medium text-slate-900">{p.fullName}</td>
-                    <td className="py-3 pr-4 font-mono text-xs text-slate-700">{p.mobile}</td>
+                    <td className="py-3 pr-4 font-mono text-xs text-slate-700">{p.mobile || '—'}</td>
                     <td className="py-3 pr-4 text-slate-600">
                       {formatNumberBn(p.age)} বছর · {p.gender}
                     </td>

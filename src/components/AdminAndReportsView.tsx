@@ -693,8 +693,20 @@ export function ChamberSettingsView({
           <Field label="খোলার সময়সূচি (Opening Hours)">
             <input type="text" disabled={!isAdmin} value={form.openingHours} onChange={(e) => setForm({ ...form, openingHours: e.target.value })} className={inputCls} />
           </Field>
-          <Field label="অটো লগআউট সময় (মিনিট)">
-            <input type="number" min={5} max={240} disabled={!isAdmin} value={form.sessionTimeoutMinutes} onChange={(e) => setForm({ ...form, sessionTimeoutMinutes: Number(e.target.value) })} className={`${inputCls} tabular-nums`} />
+          <Field label="অটো লগআউট সময়">
+            <select
+              disabled={!isAdmin}
+              value={String(form.sessionTimeoutMinutes ?? 0)}
+              onChange={(e) => setForm({ ...form, sessionTimeoutMinutes: Number(e.target.value) })}
+              className={inputCls}
+            >
+              <option value="0">কখনো না (সবসময় লগইন থাকুক)</option>
+              <option value="60">১ ঘণ্টা নিষ্ক্রিয় থাকলে</option>
+              <option value="240">৪ ঘণ্টা নিষ্ক্রিয় থাকলে</option>
+              <option value="1440">১ দিন নিষ্ক্রিয় থাকলে</option>
+              <option value="10080">৭ দিন নিষ্ক্রিয় থাকলে</option>
+              <option value="43200">৩০ দিন নিষ্ক্রিয় থাকলে</option>
+            </select>
           </Field>
         </div>
 

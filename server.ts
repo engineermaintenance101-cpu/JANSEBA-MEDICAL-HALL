@@ -13,6 +13,8 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = path.resolve(__dirname, 'data');
 const DB_FILE = path.join(DATA_DIR, 'janseba_db.json');
+const SESSIONS_FILE = path.join(DATA_DIR, 'sessions.json');
+const SESSION_COOKIE_NAME = 'janseba_sid';
 
 type UserRole = 'admin' | 'staff';
 
@@ -353,7 +355,7 @@ function createInitialDb(): DatabaseSchema {
       providerName: '',
       qualification: 'Diploma in Medical Faculty',
       regNo: '',
-      sessionTimeoutMinutes: 30,
+      sessionTimeoutMinutes: 0,
       lastBackupAt: null,
       updatedAt: now,
     },
@@ -582,7 +584,7 @@ function recalcMedicineStock(medicineId: string): void {
   med.updatedAt = new Date().toISOString();
 }
 
-// In-memory session store (never stored in client localStorage)
+// Persistent server-side session store (never stored in client localStorage)
 interface ActiveSession {
   token: string;
   userId: string;
@@ -591,6 +593,107 @@ interface ActiveSession {
 }
 const sessions = new Map<string, ActiveSession>();
 
+function loadPersistedSessions(): void {
+  ensureDataDir();
+  if (!fs.existsSync(SESSIONS_FILE)) return;
+  try {
+    const raw = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    if (Array.isArray(raw)) {
+      for (const s of raw) {
+        if (s && typeof s.token === 'string' && typeof s.userId === 'string') {
+          sessions.set(s.token, {
+            token: s.token,
+            userId: s.userId,
+            lastActiveAt: Number(s.lastActiveAt) || Date.now(),
+            createdAt: Number(s.createdAt) || Date.now(),
+          });
+        }
+      }
+    }
+  } catch {
+    // Ignore corrupt sessions file
+  }
+}
+
+let lastSessionPersistAt = 0;
+function persistSessions(force = false): void {
+  const now = Date.now();
+  if (!force && now - lastSessionPersistAt < 60_000) return;
+  lastSessionPersistAt = now;
+  try {
+    ensureDataDir();
+    const tmp = `${SESSIONS_FILE}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(Array.from(sessions.values())), 'utf8');
+    fs.renameSync(tmp, SESSIONS_FILE);
+  } catch {
+    // Non-fatal
+  }
+}
+
+loadPersistedSessions();
+
+function parseCookieValue(cookieHeader: string | undefined, name: string): string | null {
+  if (!cookieHeader) return null;
+  for (const part of cookieHeader.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    const key = part.slice(0, eq).trim();
+    if (key === name) {
+      try {
+        return decodeURIComponent(part.slice(eq + 1).trim());
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function getServerTimeoutMs(): number {
+  const mins = Number(db.chamber_settings.sessionTimeoutMinutes);
+  if (!Number.isFinite(mins) || mins <= 0) return 0;
+  return Math.max(5, mins) * 60 * 1000;
+}
+
+function setSessionCookie(res: Response, token: string): void {
+  const timeoutMs = getServerTimeoutMs();
+  const maxAgeSec = timeoutMs > 0 ? Math.floor(timeoutMs / 1000) : 365 * 24 * 60 * 60;
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${maxAgeSec}; HttpOnly; Secure; SameSite=None; Partitioned`
+  );
+}
+
+function clearSessionCookie(res: Response): void {
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`
+  );
+}
+
+function isSameOriginMutationAllowed(req: Request): boolean {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method.toUpperCase())) return true;
+  if (req.headers['x-requested-with']) return true;
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  const allowed = new Set([
+    'https://localhost',
+    'capacitor://localhost',
+    'http://localhost',
+    ...(process.env.APP_URL ? [process.env.APP_URL.replace(/\/+$/, '')] : []),
+  ]);
+  if (allowed.has(origin)) return true;
+  try {
+    const originHost = new URL(origin).host;
+    const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      .trim();
+    return Boolean(expectedHost && originHost === expectedHost);
+  } catch {
+    return false;
+  }
+}
+
 interface AuthedRequest extends Request {
   user?: DbUser;
   sessionToken?: string;
@@ -598,29 +701,51 @@ interface AuthedRequest extends Request {
 
 function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
   const authHeader = req.headers.authorization || '';
-  if (!authHeader.startsWith('Bearer ')) {
+  let token = '';
+  let fromCookie = false;
+  if (authHeader.startsWith('Bearer ')) {
+    token = authHeader.slice(7).trim();
+  } else {
+    const cookieTok = parseCookieValue(req.headers.cookie, SESSION_COOKIE_NAME);
+    if (cookieTok) {
+      token = cookieTok;
+      fromCookie = true;
+    }
+  }
+
+  if (!token) {
     res.status(401).json({ error: 'অনুগ্রহ করে প্রথমে লগইন করুন।' });
     return;
   }
-  const token = authHeader.slice(7).trim();
+  if (fromCookie && !isSameOriginMutationAllowed(req)) {
+    res.status(403).json({ error: 'অননুমোদিত অনুরোধ প্রত্যাখ্যান করা হয়েছে।' });
+    return;
+  }
+
   const session = sessions.get(token);
   if (!session) {
+    clearSessionCookie(res);
     res.status(401).json({ error: 'সেশনের মেয়াদ শেষ হয়েছে। পুনরায় লগইন করুন।' });
     return;
   }
-  const timeoutMs = Math.max(5, db.chamber_settings.sessionTimeoutMinutes || 30) * 60 * 1000;
-  if (Date.now() - session.lastActiveAt > timeoutMs) {
+  const timeoutMs = getServerTimeoutMs();
+  if (timeoutMs > 0 && Date.now() - session.lastActiveAt > timeoutMs) {
     sessions.delete(token);
+    persistSessions(true);
+    clearSessionCookie(res);
     res.status(401).json({ error: 'নিষ্ক্রিয়তার কারণে স্বয়ংক্রিয়ভাবে লগআউট হয়েছে।' });
     return;
   }
   const user = db.users.find((u) => u.id === session.userId && u.active);
   if (!user) {
     sessions.delete(token);
+    persistSessions(true);
+    clearSessionCookie(res);
     res.status(401).json({ error: 'ব্যবহারকারীর অ্যাকাউন্ট নিষ্ক্রিয় বা পাওয়া যায়নি।' });
     return;
   }
   session.lastActiveAt = Date.now();
+  persistSessions(false);
   req.user = user;
   req.sessionToken = token;
   next();
@@ -714,9 +839,10 @@ app.use((req, res, next) => {
   ]);
   if (origin && allowedOrigins.has(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
   }
   if (req.method === 'OPTIONS') {
     res.status(204).end();
@@ -786,6 +912,8 @@ app.post('/api/auth/setup', async (req, res) => {
 
       const token = crypto.randomBytes(32).toString('hex');
       sessions.set(token, { token, userId: adminUser.id, lastActiveAt: Date.now(), createdAt: Date.now() });
+      persistSessions(true);
+      setSessionCookie(res, token);
       res.status(201).json({
         token,
         user: sanitizeUser(adminUser),
@@ -885,6 +1013,8 @@ app.post('/api/auth/signup', async (req, res) => {
 
       const token = crypto.randomBytes(32).toString('hex');
       sessions.set(token, { token, userId: newUser.id, lastActiveAt: Date.now(), createdAt: Date.now() });
+      persistSessions(true);
+      setSessionCookie(res, token);
       res.status(201).json({
         token,
         user: sanitizeUser(newUser),
@@ -916,6 +1046,8 @@ app.post('/api/auth/login', async (req, res) => {
     });
     const token = crypto.randomBytes(32).toString('hex');
     sessions.set(token, { token, userId: user.id, lastActiveAt: Date.now(), createdAt: Date.now() });
+    persistSessions(true);
+    setSessionCookie(res, token);
     res.json({
       token,
       user: sanitizeUser(user),
@@ -927,7 +1059,11 @@ app.post('/api/auth/login', async (req, res) => {
 });
 
 app.post('/api/auth/logout', requireAuth, async (req: AuthedRequest, res) => {
-  if (req.sessionToken) sessions.delete(req.sessionToken);
+  if (req.sessionToken) {
+    sessions.delete(req.sessionToken);
+    persistSessions(true);
+  }
+  clearSessionCookie(res);
   if (req.user) {
     await runTransaction(async () => {
       addAuditLog(req.user!, 'LOGOUT', 'auth', req.user!.id, `ব্যবহারকারী লগআউট করেছেন: ${req.user!.email}`);
@@ -1091,8 +1227,8 @@ app.post('/api/patients', requireAuth, async (req: AuthedRequest, res) => {
         res.status(400).json({ error: 'রোগীর পূর্ণ নাম আবশ্যক।' });
         return;
       }
-      if (!mobile || !isValidBDMobile(mobile)) {
-        res.status(400).json({ error: 'সঠিক ১১ সংখ্যার বাংলাদেশি মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX)।' });
+      if (mobile && !isValidBDMobile(mobile)) {
+        res.status(400).json({ error: 'সঠিক ১১ সংখ্যার বাংলাদেশি মোবাইল নম্বর দিন (যেমন: 017XXXXXXXX) অথবা ফাঁকা রাখুন।' });
         return;
       }
       if (altMobile && !isValidBDMobile(altMobile)) {
@@ -1108,24 +1244,26 @@ app.post('/api/patients', requireAuth, async (req: AuthedRequest, res) => {
         return;
       }
 
-      const normalizedMobile = mobile.replace(/[\s\-+]/g, '');
-      const duplicate = db.patients.find(
-        (p) => p.mobile.replace(/[\s\-+]/g, '') === normalizedMobile
-      );
-      if (duplicate && duplicate.fullName.toLowerCase() === fullName.toLowerCase()) {
-        res.status(409).json({
-          error: `এই নাম ও মোবাইল নম্বরে রোগী ইতিমধ্যে নিবন্ধিত আছেন (ID: ${duplicate.patientCode})।`,
-          duplicatePatient: duplicate,
-        });
-        return;
-      }
-      if (duplicate && !allowDuplicate) {
-        res.status(409).json({
-          error: `এই মোবাইল নম্বরে ইতিমধ্যে একজন রোগী নিবন্ধিত আছেন (${duplicate.fullName}, ID: ${duplicate.patientCode})। একই পরিবারের সদস্য হলে নিশ্চিত করে পুনরায় সংরক্ষণ করুন।`,
-          duplicateWarning: true,
-          duplicatePatient: duplicate,
-        });
-        return;
+      if (mobile) {
+        const normalizedMobile = mobile.replace(/[\s\-+]/g, '');
+        const duplicate = db.patients.find(
+          (p) => p.mobile && p.mobile.replace(/[\s\-+]/g, '') === normalizedMobile
+        );
+        if (duplicate && duplicate.fullName.toLowerCase() === fullName.toLowerCase()) {
+          res.status(409).json({
+            error: `এই নাম ও মোবাইল নম্বরে রোগী ইতিমধ্যে নিবন্ধিত আছেন (ID: ${duplicate.patientCode})।`,
+            duplicatePatient: duplicate,
+          });
+          return;
+        }
+        if (duplicate && !allowDuplicate) {
+          res.status(409).json({
+            error: `এই মোবাইল নম্বরে ইতিমধ্যে একজন রোগী নিবন্ধিত আছেন (${duplicate.fullName}, ID: ${duplicate.patientCode})। একই পরিবারের সদস্য হলে নিশ্চিত করে পুনরায় সংরক্ষণ করুন।`,
+            duplicateWarning: true,
+            duplicatePatient: duplicate,
+          });
+          return;
+        }
       }
 
       const now = new Date().toISOString();
@@ -1171,8 +1309,12 @@ app.put('/api/patients/:id', requireAuth, async (req: AuthedRequest, res) => {
       const fullName = cleanStr(req.body?.fullName, 160);
       const mobile = cleanStr(req.body?.mobile, 24);
       const altMobile = cleanStr(req.body?.altMobile, 24);
-      if (!fullName || !mobile || !isValidBDMobile(mobile)) {
-        res.status(400).json({ error: 'সঠিক নাম এবং মোবাইল নম্বর দিন।' });
+      if (!fullName) {
+        res.status(400).json({ error: 'রোগীর পূর্ণ নাম আবশ্যক।' });
+        return;
+      }
+      if (mobile && !isValidBDMobile(mobile)) {
+        res.status(400).json({ error: 'সঠিক ১১ সংখ্যার বাংলাদেশি মোবাইল নম্বর দিন অথবা ফাঁকা রাখুন।' });
         return;
       }
       if (altMobile && !isValidBDMobile(altMobile)) {
@@ -2442,7 +2584,11 @@ app.put('/api/settings', requireAuth, requireAdmin, async (req: AuthedRequest, r
         providerName: cleanStr(req.body?.providerName, 160),
         qualification: cleanStr(req.body?.qualification, 200) || 'Diploma in Medical Faculty',
         regNo: cleanStr(req.body?.regNo, 80),
-        sessionTimeoutMinutes: Math.min(240, Math.max(5, Math.floor(cleanNum(req.body?.sessionTimeoutMinutes, 30)))),
+        sessionTimeoutMinutes: (() => {
+          const val = Math.floor(cleanNum(req.body?.sessionTimeoutMinutes, 0));
+          if (val <= 0) return 0;
+          return Math.min(43200, Math.max(5, val));
+        })(),
         updatedAt: new Date().toISOString(),
       };
       addAuditLog(req.user!, 'UPDATE', 'chamber_settings', 'default', 'চেম্বারের তথ্য ও সেটিংস হালনাগাদ');

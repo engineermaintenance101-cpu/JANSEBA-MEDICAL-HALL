@@ -46,10 +46,18 @@ const IDB_VERSION = 2;
 const IDB_STORE = 'state';
 const IDB_KEY = 'database';
 const IDB_VERSION_KEY = 'app_version';
+const IDB_SESSION_KEY = 'active_session';
 const IDB_AUTO_BACKUP_STORE = 'auto_backups';
 const MAX_AUTO_BACKUPS = 10;
 
-export const APP_VERSION = '1.0.1';
+export const APP_VERSION = '1.0.2';
+
+export interface StoredOfflineSession {
+  token: string;
+  userId: string;
+  lastActiveAt: number;
+  createdAt: number;
+}
 
 export interface AutoBackupSnapshot {
   id: string;
@@ -162,7 +170,7 @@ export function createInitialOfflineDb(): OfflineDatabaseSchema {
       providerName: '',
       qualification: 'Diploma in Medical Faculty',
       regNo: '',
-      sessionTimeoutMinutes: 30,
+      sessionTimeoutMinutes: 0,
       lastBackupAt: null,
       updatedAt: now,
     },
@@ -321,6 +329,13 @@ export async function getOfflineDb(): Promise<OfflineDatabaseSchema> {
         // Never block app startup if snapshot write fails
       }
     }
+    // Upgrade old 30-minute auto-logout default to "never auto-logout" (0)
+    if (
+      !prevVersion ||
+      (prevVersion < '1.0.2' && preUpdateDb.chamber_settings.sessionTimeoutMinutes === 30)
+    ) {
+      preUpdateDb.chamber_settings.sessionTimeoutMinutes = 0;
+    }
     cachedDb = preUpdateDb;
     await persistOfflineDb(cachedDb, true);
     return cachedDb;
@@ -331,6 +346,53 @@ export async function getOfflineDb(): Promise<OfflineDatabaseSchema> {
     await persistOfflineDb(cachedDb, true);
   }
   return cachedDb;
+}
+
+export async function saveActiveOfflineSession(session: StoredOfflineSession): Promise<void> {
+  const idb = await openIdb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = idb.transaction(IDB_STORE, 'readwrite');
+    tx.objectStore(IDB_STORE).put(session, IDB_SESSION_KEY);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('সেশন সংরক্ষণ করা যায়নি।'));
+  });
+}
+
+export async function loadActiveOfflineSession(): Promise<StoredOfflineSession | null> {
+  try {
+    const idb = await openIdb();
+    const res = await new Promise<unknown>((resolve, reject) => {
+      const tx = idb.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get(IDB_SESSION_KEY);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    if (
+      res &&
+      typeof res === 'object' &&
+      typeof (res as StoredOfflineSession).token === 'string' &&
+      typeof (res as StoredOfflineSession).userId === 'string'
+    ) {
+      return res as StoredOfflineSession;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function clearActiveOfflineSession(): Promise<void> {
+  try {
+    const idb = await openIdb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = idb.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).delete(IDB_SESSION_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Non-fatal
+  }
 }
 
 export async function persistOfflineDb(

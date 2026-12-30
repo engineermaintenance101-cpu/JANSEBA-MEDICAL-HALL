@@ -81,8 +81,8 @@ export function PatientRegistrationView({
       notify('error', 'রোগীর পূর্ণ নাম লিখুন।');
       return;
     }
-    if (!isValidBDMobile(form.mobile)) {
-      notify('error', 'সঠিক ১১ সংখ্যার বাংলাদেশি মোবাইল নম্বর লিখুন (যেমন: 017XXXXXXXX)।');
+    if (form.mobile.trim() && !isValidBDMobile(form.mobile)) {
+      notify('error', 'সঠিক ১১ সংখ্যার বাংলাদেশি মোবাইল নম্বর লিখুন (যেমন: 017XXXXXXXX) অথবা ফাঁকা রাখুন।');
       return;
     }
     if (form.altMobile && !isValidBDMobile(form.altMobile)) {
@@ -226,10 +226,9 @@ export function PatientRegistrationView({
             </select>
           </Field>
 
-          <Field label="মোবাইল নম্বর" required>
+          <Field label="মোবাইল নম্বর (ঐচ্ছিক)">
             <input
               type="tel"
-              required
               value={form.mobile}
               onChange={(e) => setForm({ ...form, mobile: e.target.value })}
               placeholder="017XXXXXXXX"
@@ -499,7 +498,7 @@ export function PatientListView({
                       )}
                     </td>
                     <td className="py-3 px-4 font-mono text-xs text-slate-700 whitespace-nowrap">
-                      {p.mobile}
+                      {p.mobile || '—'}
                     </td>
                     <td className="py-3 px-4 text-slate-600 whitespace-nowrap">
                       {formatNumberBn(p.age)} বছর · {p.gender}
@@ -606,12 +605,12 @@ export function PatientListView({
                   className={inputCls}
                 />
               </Field>
-              <Field label="মোবাইল নম্বর" required>
+              <Field label="মোবাইল নম্বর (ঐচ্ছিক)">
                 <input
                   type="tel"
-                  required
                   value={editing.mobile}
                   onChange={(e) => setEditing({ ...editing, mobile: e.target.value })}
+                  placeholder="017XXXXXXXX"
                   className={`${inputCls} font-mono`}
                 />
               </Field>
@@ -853,7 +852,7 @@ export function PatientHistoryView({
                 <div>
                   <p className="text-sm font-semibold text-slate-900">{p.fullName}</p>
                   <p className="text-xs text-slate-500 font-mono">
-                    {p.patientCode} · {p.mobile} · {formatNumberBn(p.age)} বছর
+                    {p.patientCode}{p.mobile ? ` · ${p.mobile}` : ''} · {formatNumberBn(p.age)} বছর
                   </p>
                 </div>
                 <span className="text-xs font-medium text-emerald-700 shrink-0">
@@ -883,8 +882,13 @@ export function PatientHistoryView({
                 </p>
                 <h3 className="text-2xl font-bold text-slate-900 mt-1">{history.patient.fullName}</h3>
                 <p className="text-sm text-slate-600 mt-1">
-                  {formatNumberBn(history.patient.age)} বছর · {history.patient.gender} · মোবাইল:{' '}
-                  <span className="font-mono">{history.patient.mobile}</span>
+                  {formatNumberBn(history.patient.age)} বছর · {history.patient.gender}
+                  {history.patient.mobile ? (
+                    <>
+                      {' · মোবাইল: '}
+                      <span className="font-mono">{history.patient.mobile}</span>
+                    </>
+                  ) : null}
                   {history.patient.bloodGroup ? ` · রক্তের গ্রুপ: ${history.patient.bloodGroup}` : ''}
                 </p>
                 <p className="text-xs text-slate-500 mt-1">
